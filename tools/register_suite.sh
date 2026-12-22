@@ -33,7 +33,7 @@ Usage: bash tools/register_suite.sh [registration] [pipeline options]
 
 Register one model suite and either print it (--print) or run the full pipeline
 (tools/ov_bench_all.sh) with it. Family model defaults and roots:
-  dinov3      IR, default models ov_bench documents (3 ViT/convnext IDs)
+  dinov3      IR, 10 registered ViT/convnext IDs (3 selected by default)
   yolo-world  IR, default models v2:640,v2:1280,v2.1:640,v2.1:1280
   unet        IR, default models unet_carvana_scale0.5/1.0_epoch2
   pred        ONNX, default models are the three trajectory ONNX IDs

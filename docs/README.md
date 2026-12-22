@@ -55,7 +55,7 @@ select `--suites dinov3,yolo-world,pred,unet`; arbitrary models use
 
 | Family | Model IDs | Artifacts |
 |---|---|---|
-| DINOv3 | `dinov3-convnext-tiny-pretrain-lvd1689m`, `dinov3-vits16-pretrain-lvd1689m`, `dinov3-vits16plus-pretrain-lvd1689m` | Existing XML/BIN IR, RGB normalized NCHW 224 |
+| DINOv3 | `dinov3-convnext-tiny-pretrain-lvd1689m`, `dinov3-convnext-small-pretrain-lvd1689m`, `dinov3-convnext-base-pretrain-lvd1689m`, `dinov3-convnext-large-pretrain-lvd1689m`, `dinov3-vits16-pretrain-lvd1689m`, `dinov3-vits16plus-pretrain-lvd1689m`, `dinov3-vitb16-pretrain-lvd1689m`, `dinov3-vitl16-pretrain-lvd1689m`, `dinov3-vith16plus-pretrain-lvd1689m`, `dinov3-vit7b16-pretrain-lvd1689m` | Existing XML/BIN IR, RGB normalized NCHW 224 |
 | YOLO-World | `v2:640`, `v2:1280`, `v2.1:640`, `v2.1:1280` | Existing XML/BIN IR, letterboxed RGB; three raw heads |
 | UNet | `unet_carvana_scale0.5_epoch2`, `unet_carvana_scale1.0_epoch2` | Existing XML/BIN IR; cubic resize to the deployment scale (0.5 / 1.0 of source), unnormalized 0..1 RGB, no crop |
 These are numerical inference tests, not detection decoding/NMS or business

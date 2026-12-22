@@ -45,16 +45,41 @@ class ModelSpec:
     artifact_dir: str = ""
     artifact_file: str = ""
     preprocess_scale: float = 1.0
+    hidden_size: int = 0
 
 
 def _specs():
     return [
         ModelSpec("dinov3-convnext-tiny-pretrain-lvd1689m", "dinov3",
-                  "dinov3-convnext-tiny-pretrain-lvd1689m", 224, 1),
+                  "dinov3-convnext-tiny-pretrain-lvd1689m", 224, 1,
+                  hidden_size=768),
+        ModelSpec("dinov3-convnext-small-pretrain-lvd1689m", "dinov3",
+                  "dinov3-convnext-small-pretrain-lvd1689m", 224, 1,
+                  hidden_size=768),
+        ModelSpec("dinov3-convnext-base-pretrain-lvd1689m", "dinov3",
+                  "dinov3-convnext-base-pretrain-lvd1689m", 224, 1,
+                  hidden_size=1024),
+        ModelSpec("dinov3-convnext-large-pretrain-lvd1689m", "dinov3",
+                  "dinov3-convnext-large-pretrain-lvd1689m", 224, 1,
+                  hidden_size=1536),
         ModelSpec("dinov3-vits16-pretrain-lvd1689m", "dinov3",
-                  "dinov3-vits16-pretrain-lvd1689m", 224, 1),
+                  "dinov3-vits16-pretrain-lvd1689m", 224, 1,
+                  hidden_size=384),
         ModelSpec("dinov3-vits16plus-pretrain-lvd1689m", "dinov3",
-                  "dinov3-vits16plus-pretrain-lvd1689m", 224, 1),
+                  "dinov3-vits16plus-pretrain-lvd1689m", 224, 1,
+                  hidden_size=384),
+        ModelSpec("dinov3-vitb16-pretrain-lvd1689m", "dinov3",
+                  "dinov3-vitb16-pretrain-lvd1689m", 224, 1,
+                  hidden_size=768),
+        ModelSpec("dinov3-vitl16-pretrain-lvd1689m", "dinov3",
+                  "dinov3-vitl16-pretrain-lvd1689m", 224, 1,
+                  hidden_size=1024),
+        ModelSpec("dinov3-vith16plus-pretrain-lvd1689m", "dinov3",
+                  "dinov3-vith16plus-pretrain-lvd1689m", 224, 1,
+                  hidden_size=1280),
+        ModelSpec("dinov3-vit7b16-pretrain-lvd1689m", "dinov3",
+                  "dinov3-vit7b16-pretrain-lvd1689m", 224, 1,
+                  hidden_size=4096),
         ModelSpec("v2.1:640", "yolo-world", "yolo_world_v2_1_m_640", 640, 3),
         ModelSpec("v2.1:1280", "yolo-world", "yolo_world_v2_1_m_1280", 1280, 3),
         ModelSpec("v2:640", "yolo-world", "yolo_world_v2_m_640", 640, 3),
@@ -323,9 +348,8 @@ def load_model(spec, root):
             if not _partial_shape(model.output(port)).compatible(ov.PartialShape(head)):
                 raise OVRuntimeError("YOLO-World raw head shape/order mismatch for " + spec.id)
     else:
-        hidden = 768 if "convnext" in spec.id else 384
         if not _partial_shape(model.output(0)).compatible(
-                ov.PartialShape([1, -1, hidden])):
+                ov.PartialShape([1, -1, int(spec.hidden_size)])):
             raise OVRuntimeError("DINOv3 hidden-state shape mismatch for " + spec.id)
     return model
 
