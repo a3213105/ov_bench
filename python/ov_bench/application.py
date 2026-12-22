@@ -24,6 +24,7 @@ import numpy as np
 import openvino as ov
 
 from .tensor_io import from_numpy, tensor_info
+from .torch_model import is_torch_model_path, load_torch_model
 from .utils import OVRuntimeError, fail
 
 # element type name -> fixed-point bf16 conversion helpers live below.
@@ -274,8 +275,12 @@ def random_inputs(spec, model, generator, shapes=None):
     return inputs
 
 
-def load_model(spec, root):
-    model = read_model(model_path(spec, root))
+def load_model(spec, root, input_shapes=None):
+    path = model_path(spec, root)
+    if spec.family == "generic" and is_torch_model_path(path):
+        model = load_torch_model(path, input_shapes)
+    else:
+        model = read_model(path)
     if spec.family == "generic":
         if len(model.inputs) == 0 or len(model.outputs) == 0:
             fail("Generic testing requires model inputs and outputs")

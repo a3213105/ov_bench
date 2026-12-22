@@ -21,6 +21,7 @@ from . import tensor_io
 from .application import (ModelSpec, apply_default_sdpa_bf16, find_model, load_model,
                           model_path, model_specs, random_inputs, validate_input,
                           validate_inputs)
+from .torch_model import is_torch_model_path, hf_model_dir
 from .image import preprocess_image
 from . import session as _session
 from .session import Session, copy_outputs
@@ -120,7 +121,7 @@ class Options:
 _HEADERS = (
     "ov_bench --model-root DIR --output NEW_DIR [options]\n"
     "  --model all|MODEL_ID[,MODEL_ID]  --precisions FP32,BF16,FP16\n"
-    "  --model-file FILE               Test an unregistered ONNX/XML model with native random inputs\n"
+    "  --model-file FILE               Test an unregistered ONNX/XML/PyTorch model with native random inputs\n"
     "  --input-shape NAME=DIM[,DIM...]  Override one input shape; repeat per input\n"
     "  --samples 10 --seed 43          Generic random dataset size and seed\n"
     "  --input-count 10                Prediction random input tensor count\n"
@@ -353,7 +354,14 @@ def parse(argv):
             fail("compare-stability requires --stability-dir and --output naming a new JSON file")
         return o
     if o.model_file:
-        if not (o.model_file and Path(o.model_file).is_file()):
+        model_path_obj = Path(o.model_file)
+        if not o.model_file or not model_path_obj.exists():
+            fail("Model file not found: " + o.model_file)
+        if model_path_obj.is_dir():
+            if not is_torch_model_path(model_path_obj):
+                fail("Unsupported model directory (expected a HuggingFace PyTorch "
+                     "checkpoint with config.json): " + o.model_file)
+        elif not model_path_obj.is_file():
             fail("Model file not found: " + o.model_file)
         if o.model_root or o.model != "all" or o.prepared or o.manifest or o.images:
             fail("--model-file generates random inputs; do not specify model-root, model, images or manifest")
@@ -407,6 +415,50 @@ def parse(argv):
 
 def safe_id(model_id):
     return model_id.replace(":", "_")
+
+
+def generic_model_id(path):
+    path = Path(path)
+    lower = path.name.lower()
+    if path.is_dir():
+        stem = path.name
+    elif (lower in ("model.safetensors", "pytorch_model.bin") or
+          (lower.startswith("model-") and path.suffix.lower() == ".safetensors") or
+          (lower.startswith("pytorch_model-") and path.suffix.lower() == ".bin")):
+        stem = path.parent.name
+    else:
+        stem = path.stem
+    return stem if stem not in ("", ".", "..") else "custom_model"
+
+
+def source_provenance(source_model):
+    path = Path(source_model)
+    text = str(source_model)
+    if text.endswith(".xml"):
+        xml_path = str(source_model)
+        bin_path = os.path.splitext(xml_path)[0] + ".bin"
+        return {"xml": absolute(xml_path), "xml_md5": md5_file(xml_path),
+                "bin_md5": md5_file(bin_path)}
+    if text.endswith(".onnx"):
+        return {"onnx": absolute(text), "onnx_md5": md5_file(text)}
+    if is_torch_model_path(path):
+        hf_dir = path if path.is_dir() else hf_model_dir(path)
+        if hf_dir is not None:
+            config = hf_dir / "config.json"
+            weights = []
+            if path.is_dir():
+                for pattern in ("*.safetensors", "*.bin"):
+                    for item in sorted(hf_dir.glob(pattern)):
+                        weights.append({"file": item.name,
+                                        "bytes": item.stat().st_size})
+            else:
+                weights.append({"file": path.name, "bytes": path.stat().st_size})
+            return {"pytorch": absolute(text), "pytorch_format": "huggingface",
+                    "config_md5": md5_file(str(config)) if config.is_file() else "",
+                    "weights": weights}
+        if path.suffix.lower() in (".pt", ".pth", ".torchscript"):
+            return {"pytorch": absolute(text), "pytorch_md5": md5_file(text)}
+    return {"model_file": absolute(text), "md5": md5_file(text)}
 
 
 def batch_directory_name(batch):
@@ -749,8 +801,7 @@ def run(o):
 
     ids = [] if o.model == "all" else _split(o.model)
     if o.model_file:
-        stem = Path(o.model_file).stem
-        model_id = stem if stem not in ("", ".", "..") else "custom_model"
+        model_id = generic_model_id(o.model_file)
         specs = [ModelSpec(model_id, "generic", o.model_file, 0, 0)]
     elif not ids:
         specs = model_specs()
@@ -801,21 +852,14 @@ def run(o):
         for spec in specs:
             stage_timings = {}
             source_model = model_path(spec, o.model_root)
-            if str(source_model).endswith(".xml"):
-                xml_path = str(source_model)
-                bin_path = os.path.splitext(str(source_model))[0] + ".bin"
-                provenance = {"xml": absolute(xml_path), "xml_md5": md5_file(xml_path),
-                              "bin_md5": md5_file(bin_path)}
-            else:
-                provenance = {"onnx": absolute(str(source_model)),
-                              "onnx_md5": md5_file(str(source_model))}
+            provenance = source_provenance(source_model)
 
             if single:
                 with _Timed(stage_timings, "read_model", o.step_timeout_seconds, marker_path):
-                    model = load_model(spec, o.model_root)
+                    model = load_model(spec, o.model_root, o.input_shapes)
                     reshape_model_batch(model, o.batch)
             else:
-                model = load_model(spec, o.model_root)
+                model = load_model(spec, o.model_root, o.input_shapes)
                 reshape_model_batch(model, o.batch)
 
             model_dir = os.path.join(o.output, safe_id(spec.id))

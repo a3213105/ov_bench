@@ -65,9 +65,10 @@ quality evaluation.
 
 The native build requires CMake >= 3.16, C++17, the OpenVINO Runtime SDK,
 OpenSSL Crypto, libjpeg, libpng and nlohmann-json. The Python backend requires
-Python with OpenVINO and NumPy; framework reference tests may also need ONNX
-Runtime or PyTorch. All dependencies and their installation commands are listed
-in [scripts/install_env.sh](../scripts/install_env.sh) (`bash
+Python with OpenVINO and NumPy; PyTorch `--model-file` support and framework
+reference tests may also need PyTorch, Transformers/Safetensors (HuggingFace
+checkpoints) or ONNX Runtime. All dependencies and their installation commands
+are listed in [scripts/install_env.sh](../scripts/install_env.sh) (`bash
 scripts/install_env.sh`; add `--python-only`, `--system-only`,
 `--with-optional-python` or `--dry-run` as needed). Run the commands below from
 the repository root.
@@ -148,10 +149,9 @@ differences between the backends:
 
 ## Testing a new model
 
-End-to-end path for an unregistered ONNX or XML/BIN model. No model ID
-registration, image set or manifest is required: inputs are generated
-natively (see [Generic Model Files](#generic-model-files) for the full input
-format/seed semantics).
+End-to-end path for an unregistered ONNX or XML/BIN model (and, on the Python
+backend, Torch model files). No model ID registration, image set or manifest
+is required: inputs are generated natively (see [Generic Model Files](#generic-model-files) for the full input format/seed semantics).
 
 1) Build the native binary once per OpenVINO SDK (or use the Python backend):
 
@@ -306,6 +306,36 @@ preparing images, generating manifests, or invoking Python:
   --cpu-pinning NO --perf-count NO --no-performance-output-files \
   --output /path/to/NEW_REPORT_DIR
 ```
+
+### PyTorch model files (Python backend)
+
+The Python backend also accepts PyTorch model files for `--model-file` and
+converts them to OpenVINO in memory before benchmarking. Supported inputs are
+TorchScript or pickled `nn.Module` files (`.pt`, `.pth`, `.torchscript`) and
+HuggingFace model checkpoints (a directory containing `config.json` plus
+`model.safetensors` / `pytorch_model.bin`, or one of those weight files with a
+sibling `config.json`). TorchScript/pickled files require `torch`; HuggingFace
+checkpoints also require `transformers` and `safetensors`.
+
+```bash
+./ov_bench --backend python --model-file /path/to/model.safetensors \
+  --mode performance --precisions FP32,BF16,FP16 \
+  --samples 10 --seed 43 --threads 6 --warmup 3 --iterations 200 \
+  --cpu-pinning NO --perf-count NO --no-performance-output-files \
+  --output /path/to/NEW_REPORT_DIR
+
+./ov_bench --backend python --model-file /path/to/traced_model.pt \
+  --input-shape input=1,3,224,224 \
+  --mode performance --precisions FP32 --output /path/to/NEW_REPORT_DIR
+```
+
+Example inputs are created from `--input-shape`; for HuggingFace image models
+the shape is also derived from `config.json` / `preprocessor_config.json` when
+no explicit shape is supplied. Single-module state_dict files cannot be
+converted without an architecture (use a TorchScript/pickled module or a
+HuggingFace directory). Provenance in `results.json` records the PyTorch path
+and hash (or `config_md5` and weight file sizes for HuggingFace directories).
+The native C++ engine currently accepts ONNX and XML/BIN only.
 
 The model's input names, element types and partial shapes are printed before
 input generation, and recorded in `results.json` and

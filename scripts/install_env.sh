@@ -11,8 +11,8 @@
 #   nlohmann-json3-dev JSON report/manifest support
 # Python packages:
 #   openvino, numpy   Python backend (python -m ov_bench)
-# Optional (reference workers only):
-#   onnxruntime, torch
+# Optional (PyTorch model-file support and reference workers):
+#   onnxruntime, torch, transformers, safetensors
 #
 # Usage:
 #   bash scripts/install_env.sh
@@ -35,7 +35,7 @@ Install ov_bench dependencies.
 
   --system-only           Install only OS development packages
   --python-only           Install only Python packages
-  --with-optional-python  Also install ONNX Runtime and PyTorch (reference tests)
+  --with-optional-python  Also install ONNX Runtime, PyTorch, Transformers, Safetensors
   --dry-run               Print commands/packages without installing
   -h, --help              Show this help
 
@@ -72,7 +72,7 @@ SYSTEM_PACKAGES=(
         nlohmann-json3-dev
 )
 PYTHON_PACKAGES=(openvino numpy)
-OPTIONAL_PYTHON_PACKAGES=(onnxruntime torch)
+OPTIONAL_PYTHON_PACKAGES=(onnxruntime torch transformers safetensors)
 
 run() {
         if ((DRY_RUN)); then
