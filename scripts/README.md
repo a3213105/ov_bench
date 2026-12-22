@@ -1,11 +1,16 @@
 # C++ Test Pipeline
 
+`scripts/install_env.sh` installs all native/Python dependencies (CMake,
+C++17 toolchain, OpenSSL, libjpeg, libpng, nlohmann-json, OpenVINO, NumPy;
+optional ONNX Runtime/PyTorch with `--with-optional-python`).
 `scripts/build_cpp.sh` builds the `ov_bench` executable; `tools/ov_bench_all.sh`
 then runs every test item over the **registered** model families (select
 `--suites dinov3,yolo-world,pred,unet` or a subset) or over an **arbitrary
 model** via `--model-file` (and `--input-shape` for dynamically-shaped IR):
 
 ```bash
+# 0) Install dependencies (once per machine):
+bash scripts/install_env.sh
 # 1) Build the native binary (once per OpenVINO SDK):
 bash /home/sgui/2026/ov_bench/scripts/build_cpp.sh \
   --openvino-libs /path/to/libopenvino.so

@@ -66,7 +66,11 @@ quality evaluation.
 The native build requires CMake >= 3.16, C++17, the OpenVINO Runtime SDK,
 OpenSSL Crypto, libjpeg, libpng and nlohmann-json. The Python backend requires
 Python with OpenVINO and NumPy; framework reference tests may also need ONNX
-Runtime or PyTorch. Run the commands below from the repository root.
+Runtime or PyTorch. All dependencies and their installation commands are listed
+in [scripts/install_env.sh](../scripts/install_env.sh) (`bash
+scripts/install_env.sh`; add `--python-only`, `--system-only`,
+`--with-optional-python` or `--dry-run` as needed). Run the commands below from
+the repository root.
 
 ```bash
 CPP=$PWD
