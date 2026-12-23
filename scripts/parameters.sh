@@ -18,6 +18,7 @@ PRECISIONS="${PRECISIONS:-FP32,BF16,FP16}"
 PRECISIONS_EXPLICIT=0
 THREADS="${THREADS:-12}"
 BATCH="${BATCH:-0}"
+DYNAMIC_SHAPE=0
 WARMUP="${WARMUP:-1}"
 ITERATIONS_EXPLICIT=0
 if [[ -n "${ITERATIONS:-}" ]]; then ITERATIONS_EXPLICIT=1; fi
@@ -53,6 +54,7 @@ Usage: <ov_bench test entrypoint> --binary FILE [options]
 	--threads N                   OV threads per process (default: 12);
 																bound multi workers use N physical cores + all siblings
 	--batch 0|N[,0|N...]         Dynamic batch (0) or static batch sizes; default: 0
+	--dynamic-shape               Keep the model's original dynamic input shape (no static reshape)
 	--instances CSV               Required for unbound runs (taskset-bind 0 or 2); ignored with 1
 	--core-scaling CSV            Single-process performance sweep by physical core count
 	                                                   (default: 1,2,4,8, run alongside the regular
@@ -87,6 +89,7 @@ EOF
 while (($#)); do
 	case "$1" in
 		--dry-run) DRY_RUN=1; shift; continue ;;
+		--dynamic-shape) DYNAMIC_SHAPE=1; shift; continue ;;
 			--no-core-scaling) CORE_SCALING_COUNTS=""; shift; continue ;;
 			--taskset-bind=*) TASKSET_BIND="${1#*=}"; shift; continue ;;
 			--numactl-bind=*) TASKSET_BIND="${1#*=}"; shift; continue ;;
@@ -172,4 +175,8 @@ else
 		_out="${_out}${_s}"
 	done
 	SUITES="${_out:-dinov3,yolo-world,pred,unet}"
+fi
+DYNAMIC_SHAPE_ARGS=()
+if [[ "$DYNAMIC_SHAPE" -eq 1 ]]; then
+        DYNAMIC_SHAPE_ARGS=(--dynamic-shape)
 fi

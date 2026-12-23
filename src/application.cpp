@@ -219,7 +219,8 @@ namespace ovbench
         return inputs;
     }
 
-    std::shared_ptr<ov::Model> load_model(const ModelSpec &spec, const std::filesystem::path &root)
+    std::shared_ptr<ov::Model> load_model(const ModelSpec &spec, const std::filesystem::path &root,
+                                          bool dynamic_shape)
     {
         auto model = read_model(model_path(spec, root));
         if (spec.family == "generic")
@@ -293,7 +294,8 @@ namespace ovbench
         const ov::PartialShape expected{1, 3, static_cast<int64_t>(spec.input_size), static_cast<int64_t>(spec.input_size)};
         if (!model->input().get_partial_shape().compatible(expected))
             throw std::runtime_error("Incompatible NCHW image shape for " + spec.id);
-        model->reshape(expected);
+        if (!dynamic_shape)
+            model->reshape(expected);
         if (spec.family == "yolo-world")
         {
             for (size_t port = 0; port < spec.output_count; ++port)

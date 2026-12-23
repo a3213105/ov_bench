@@ -170,6 +170,7 @@ struct Options {
     int batch = 0;
     std::vector<int> batches{0};
     bool batch_explicit = false;
+    bool dynamic_shape = false;
     size_t warmup = 3, iterations = 200, rounds = 10;
     bool iterations_explicit = false;
     std::optional<double> duration_seconds;
@@ -248,6 +249,7 @@ Options parse(int argc, char** argv) {
                 "  --manifest FILE --prepared-inputs  Raw input/FP32-reference dataset\n"
                 "  --mode performance|accuracy|random-accuracy|stability|all|preprocess|single\n"
                 "  --batch 0|N[,0|N...]       Dynamic batch (0) or static batch N; default: 0\n"
+                "  --dynamic-shape            Keep the model's original dynamic input shape (no static reshape)\n"
                 "    Example: --batch 0,1,2 tests dynamic, batch 1, and batch 2\n"
                 "    Legacy single value -1 is accepted as an alias for 0\n"
                 "  --mode self-test                 Run native regression tests; no model/output required\n"
@@ -287,6 +289,7 @@ Options parse(int argc, char** argv) {
         if (key == "--no-performance-output-files") { o.save_performance_outputs = false; continue; }
         if (key == "--no-sdpa-bf16") { o.sdpa_bf16 = false; continue; }
         if (key == "--resample-common-cosine-failures") { o.resample_common_cosine_failures = true; continue; }
+        if (key == "--dynamic-shape") { o.dynamic_shape = true; continue; }
         if (i + 1 == argc) throw ovbench::OVBError("Missing value for " + key);
         const std::string value = argv[++i];
         if (key == "--model-root") o.model_root = value;
@@ -386,6 +389,11 @@ Options parse(int argc, char** argv) {
         (o.batches.size() > 1 || std::any_of(o.batches.begin(), o.batches.end(),
                                              [](int batch) { return batch != 0; })))
         throw ovbench::OVBError("Batch lists and static batch values require a model execution mode");
+    if (o.dynamic_shape && !batch_supported)
+        throw ovbench::OVBError("--dynamic-shape requires a model execution mode");
+    if (o.dynamic_shape && std::any_of(o.batches.begin(), o.batches.end(),
+                                       [](int batch) { return batch != 0; }))
+        throw ovbench::OVBError("--dynamic-shape cannot be combined with a static --batch value");
     if (o.duration_seconds.has_value()) {
         if (o.iterations_explicit)
             throw ovbench::OVBError("--iterations and --duration are mutually exclusive");
@@ -886,6 +894,7 @@ int run(const Options& o) {
         {"rounds", o.rounds}, {"threshold", o.threshold},
         {"step_timeout_seconds", o.step_timeout_seconds},
         {"prepared_inputs", o.prepared}, {"sdpa_bf16", o.sdpa_bf16},
+        {"dynamic_shape", o.dynamic_shape},
         {"random_input_count", o.input_count},
         {"model_root", fs::absolute(o.model_root).string()},
         {"images", o.images.string()}, {"manifest", o.manifest.string()},
@@ -922,12 +931,14 @@ int run(const Options& o) {
         auto model = o.mode == "single"
             ? timed_stage(stage_timings, "read_model", o.step_timeout_seconds,
                           TimedStage::ReadModel, [&] {
-                              auto loaded = ovbench::load_model(spec, o.model_root);
-                              reshape_model_batch(loaded, o.batch);
+                              auto loaded = ovbench::load_model(spec, o.model_root,
+                                                               o.dynamic_shape);
+                              if (!o.dynamic_shape)
+                                  reshape_model_batch(loaded, o.batch);
                               return loaded;
                           })
-            : ovbench::load_model(spec, o.model_root);
-        if (o.mode != "single") reshape_model_batch(model, o.batch);
+            : ovbench::load_model(spec, o.model_root, o.dynamic_shape);
+        if (o.mode != "single" && !o.dynamic_shape) reshape_model_batch(model, o.batch);
         const auto model_dir = o.output / safe_id(spec.id);
         fs::create_directory(model_dir);
         if (spec.family == "generic") {
@@ -1007,6 +1018,7 @@ int run(const Options& o) {
             auto& request = session.request();
             json result = {{"model", spec.id}, {"family", spec.family}, {"precision", precision},
                            {"batch", o.batch},
+                           {"dynamic_shape", o.dynamic_shape},
                            {"sdpa_bf16_nodes", patched}, {"image_count", samples.size()},
                            {"ir", provenance},
                            {"setup_seconds", std::chrono::duration<double>(Clock::now() - setup_start).count()},

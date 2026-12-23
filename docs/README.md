@@ -225,8 +225,8 @@ Pipeline `--mode` accepts `single|multi|all` (which items run); the binary
 `--mode` selects the engine stage (`performance|accuracy|stability|all|
 preprocess|single|random-accuracy|tolerance-search|self-test|gather-guard|
 compare-stability`). Sub-budget flags apply to both: `--precisions` subset,
-`--iterations N` or `--duration SECONDS`, `--batch`, `--perf-count`; the
-pipeline also accepts `--stability-rounds N`.
+`--iterations N` or `--duration SECONDS`, `--batch`, `--dynamic-shape`,
+`--perf-count`; the pipeline also accepts `--stability-rounds N`.
 
 Notes: native random inputs are not business-correct data — `--manifest` +
 `--prepared-inputs` (see [Prepared references](#prepared-references-and-diagnostic-modes))
@@ -259,7 +259,7 @@ family-specific graph rewrites (e.g. the ViT SDPA BF16 rewrite).
 | Reference: memory diagnostics | [examples/tools/check_precision_memory.py](../examples/tools/check_precision_memory.py) (Python IR, separate from native `pred_memory`) |
 | CPU plugin deployment with guard/rollback | [tools/deploy_cpu_plugin.py](../tools/deploy_cpu_plugin.py) |
 | Reference: real-model preprocessing validation | [examples/tests/validate_models.py](../examples/tests/validate_models.py) |
-| Tests | [tests/test_random_accuracy.py](../tests/test_random_accuracy.py), [test_random_accuracy_summary.py](../tests/test_random_accuracy_summary.py), [test_random_reference_worker.py](../tests/test_random_reference_worker.py), [test_torch_model.py](../tests/test_torch_model.py), [test_runtime_memory.py](../tests/test_runtime_memory.py), [test_mlas_source_release.py](../tests/test_mlas_source_release.py) |
+| Tests | [tests/test_random_accuracy.py](../tests/test_random_accuracy.py), [test_random_accuracy_summary.py](../tests/test_random_accuracy_summary.py), [test_random_reference_worker.py](../tests/test_random_reference_worker.py), [test_torch_model.py](../tests/test_torch_model.py), [test_dynamic_shape.py](../tests/test_dynamic_shape.py), [test_runtime_memory.py](../tests/test_runtime_memory.py), [test_mlas_source_release.py](../tests/test_mlas_source_release.py) |
 
 The files under [examples/](../examples/README.md) are reference implementations
 for the specific models originally benchmarked here (DinoV3 / YOLO-World /
@@ -293,6 +293,13 @@ runs one independent wave per batch value under every `--sync-start` mode
 (0, 1 and 2), each wave into its own `batch_0|N` subtree; `--sync-start 1` synchronizes
 workers independently for each batch variant, while `2` runs independent and
 synchronized waves. A single `--batch 0` runs only dynamic batch.
+
+`--dynamic-shape` keeps the model's original dynamic input shape instead of
+reshaping registered image models (DINOv3 / YOLO-World / UNet) to their static
+`[1,3,size,size]` shape. It applies to model execution modes only, requires the
+OpenVINO runtime, and cannot be combined with a static `--batch` value. Use it
+to measure the dynamic-shape execution path (extra Reorder/Transpose nodes and
+lost fusions); the default remains the static reshape.
 
 Single mode defaults to 12 explicit OpenVINO threads; `--threads N` changes the
 count. Core-scaling binds N physical cores and uses N OpenVINO threads.
@@ -781,6 +788,6 @@ For a complete real-model preprocessing/inference regression:
 
 This checks all seven image-model specifications and three precisions.
 Unit tests also cover random references, tolerance search, exact integer
-handling, variance, stability, default graph policies, PyTorch model loading,
-native ONNX Runtime/PyTorch baselines, runtime memory trace summaries and the
-CPU plugin release experiment tool.
+handling, variance, stability, default graph policies, the `--dynamic-shape`
+option, PyTorch model loading, native ONNX Runtime/PyTorch baselines, runtime
+memory trace summaries and the CPU plugin release experiment tool.

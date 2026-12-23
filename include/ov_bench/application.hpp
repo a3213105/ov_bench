@@ -30,7 +30,8 @@ namespace ovbench
     const std::vector<ModelSpec> &model_specs();
     const ModelSpec &find_model(const std::string &id);
     std::filesystem::path model_path(const ModelSpec &spec, const std::filesystem::path &root);
-    std::shared_ptr<ov::Model> load_model(const ModelSpec &spec, const std::filesystem::path &root);
+    std::shared_ptr<ov::Model> load_model(const ModelSpec &spec, const std::filesystem::path &root,
+                                          bool dynamic_shape = false);
     void validate_input(const ov::Model &model, const ov::Tensor &tensor);
     void validate_inputs(const ov::Model &model,
                          const std::vector<std::pair<std::string, ov::Tensor>> &tensors);

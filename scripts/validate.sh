@@ -52,7 +52,13 @@ validate_common() {
 	for batch_value in "${BATCH_LIST[@]}"; do
 		[[ -n "${seen_batch_values[$batch_value]+x}" ]] && { echo "Duplicate --batch value: $batch_value" >&2; exit 2; }
 		seen_batch_values["$batch_value"]=1
-	done
+                if [[ "$DYNAMIC_SHAPE" -eq 1 && "$batch_value" != "0" ]]; then
+                        echo "--dynamic-shape cannot be combined with a static --batch value" >&2; exit 2
+                fi
+        done
+        if [[ "$DYNAMIC_SHAPE" -eq 1 && "$RUNTIME" != "openvino" ]]; then
+                echo "--dynamic-shape applies to OpenVINO model reshape only" >&2; exit 2
+        fi
 
 	if [[ ! "$WARMUP" =~ ^[0-9]+$ ]]; then echo "--warmup must be non-negative, got: $WARMUP" >&2; exit 2; fi
 

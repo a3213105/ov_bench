@@ -46,6 +46,12 @@ batch, and each positive integer selects that static batch size. A single
 separate worker barrier; `2` runs both independent and synchronized waves. The
 batch value is included in summaries.
 
+`--dynamic-shape` forwards the engine option that keeps the model's original
+dynamic input shape instead of reshaping registered image models to a static
+shape. It is forwarded to single-process, core-scaling and multi-instance
+performance runs, requires the OpenVINO runtime, and cannot be combined with a
+static `--batch` value.
+
 ## Unified Results
 
 The final table is `<run-dir>/summary_all.tsv`, generated automatically after

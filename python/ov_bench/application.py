@@ -275,7 +275,7 @@ def random_inputs(spec, model, generator, shapes=None):
     return inputs
 
 
-def load_model(spec, root, input_shapes=None):
+def load_model(spec, root, input_shapes=None, dynamic_shape=False):
     path = model_path(spec, root)
     if spec.family == "generic" and is_torch_model_path(path):
         model = load_torch_model(path, input_shapes)
@@ -345,7 +345,8 @@ def load_model(spec, root, input_shapes=None):
     expected = [1, 3, int(spec.input_size), int(spec.input_size)]
     if not _partial_shape(model.input(0)).compatible(ov.PartialShape(expected)):
         raise OVRuntimeError("Incompatible NCHW image shape for " + spec.id)
-    model.reshape(expected)
+    if not dynamic_shape:
+        model.reshape(expected)
     if spec.family == "yolo-world":
         for port in range(spec.output_count):
             spatial = int(spec.input_size // (8 << port))

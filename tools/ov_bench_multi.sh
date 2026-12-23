@@ -62,6 +62,7 @@ run_multi_instance_model() {
 			"${runner_cmd[@]}" --mode performance "${MODEL_CMD_ARGS[@]}" "${INPUT_CMD_ARGS[@]}"
 			--precisions "$precision" --threads "$WAVE_THREADS"
 			--warmup "$WARMUP" "${PERFORMANCE_ARGS[@]}" -batch "$BATCH"
+			"${DYNAMIC_SHAPE_ARGS[@]}"
 			--cpu-pinning "$([[ "$TASKSET_BIND" == "1" ]] && echo YES || echo NO)"
 			--perf-count "$PERF_COUNT" --output "$output_dir" --no-performance-output-files
 		)

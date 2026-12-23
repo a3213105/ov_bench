@@ -55,6 +55,7 @@ run_core_scaling_tests() {
 						mkdir -p "$(dirname "$log_file")"
 						cmd=("$BINARY" --mode performance "${MODEL_CMD_ARGS[@]}" "${INPUT_CMD_ARGS[@]}"
 							--precisions "$precision" --threads "$test_threads" -batch "$BATCH"
+							"${DYNAMIC_SHAPE_ARGS[@]}"
 							--warmup "$WARMUP" "${PERFORMANCE_ARGS[@]}" --cpu-pinning "$CPU_PINNING"
 							--perf-count "$PERF_COUNT" --output "$output_dir" --no-performance-output-files)
 						log "CORE SCALING START suite=$suite model=$model precision=$precision physical_cores=$count threads=$test_threads taskset_bind=$SINGLE_TASKSET_BIND cpus=$cpu_list"

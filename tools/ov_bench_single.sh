@@ -40,7 +40,8 @@ run_suite_single() {
 			CURRENT_SUITE="$suite"
 			set_model_args "$model"; set_input_args "$suite"
 			cmd=("$BINARY" --mode all "${MODEL_CMD_ARGS[@]}" "${INPUT_CMD_ARGS[@]}"
-				--precisions "$PRECISIONS" -batch "$BATCH" --threads "$THREADS" --warmup "$WARMUP"
+				--precisions "$PRECISIONS" -batch "$BATCH" "${DYNAMIC_SHAPE_ARGS[@]}"
+				--threads "$THREADS" --warmup "$WARMUP"
 				"${PERFORMANCE_ARGS[@]}" --rounds "$ROUNDS" --cpu-pinning "$CPU_PINNING" --perf-count "$PERF_COUNT"
 				--output "$out")
 			run_single_process "$SINGLE_RUN_DIR/${suite}_$(model_dir_name "$model" "$suite").log" "${cmd[@]}"
@@ -50,7 +51,8 @@ run_suite_single() {
 		CURRENT_SUITE="$suite"
 		set_model_args "$csv"; set_input_args "$suite"
 		cmd=("$BINARY" --mode all "${MODEL_CMD_ARGS[@]}" "${INPUT_CMD_ARGS[@]}"
-			--precisions "$PRECISIONS" -batch "$BATCH" --threads "$THREADS" --warmup "$WARMUP"
+			--precisions "$PRECISIONS" -batch "$BATCH" "${DYNAMIC_SHAPE_ARGS[@]}"
+			--threads "$THREADS" --warmup "$WARMUP"
 			"${PERFORMANCE_ARGS[@]}" --rounds "$ROUNDS" --cpu-pinning "$CPU_PINNING" --perf-count "$PERF_COUNT"
 			--output "$out")
 		run_single_process "$SINGLE_RUN_DIR/${suite}_all.log" "${cmd[@]}"

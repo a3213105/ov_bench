@@ -99,6 +99,7 @@ class Options:
     batch: int = 0
     batches: list = field(default_factory=lambda: [0])
     batch_explicit: bool = False
+    dynamic_shape: bool = False
     warmup: int = 3
     iterations: int = 200
     rounds: int = 10
@@ -132,6 +133,7 @@ _HEADERS = (
     "  --manifest FILE --prepared-inputs  Raw input/FP32-reference dataset\n"
     "  --mode performance|accuracy|random-accuracy|stability|all|preprocess|single\n"
     "  --batch 0|N[,0|N...]            Dynamic batch (0) or static batch N; default: 0\n"
+    "  --dynamic-shape                 Keep the model's original dynamic input shape (no static reshape)\n"
     "  --mode self-test                 Run native regression tests; no model/output required\n"
     "  --mode gather-guard [--cpu-plugin FILE]  Verify Gather BF16 output and memory guards\n"
     "  --mode tolerance-search --precisions FP32  Search fixed-ratio FP32 tolerances, then verify\n"
@@ -220,6 +222,10 @@ def parse(argv):
             continue
         if key == "--resample-common-cosine-failures":
             o.resample_common_cosine_failures = True
+            index += 1
+            continue
+        if key == "--dynamic-shape":
+            o.dynamic_shape = True
             index += 1
             continue
         if index + 1 >= len(argv):
@@ -336,6 +342,12 @@ def parse(argv):
     batch_modes = ("performance", "accuracy", "stability", "all", "preprocess", "single")
     if o.mode not in batch_modes and (len(o.batches) > 1 or any(b != 0 for b in o.batches)):
         fail("Batch lists and static batch values require a model execution mode")
+    if o.dynamic_shape and o.mode not in batch_modes:
+        fail("--dynamic-shape requires a model execution mode")
+    if o.dynamic_shape and any(batch != 0 for batch in o.batches):
+        fail("--dynamic-shape cannot be combined with a static --batch value")
+    if o.dynamic_shape and o.runtime != "openvino":
+        fail("--dynamic-shape applies to OpenVINO model reshape only")
     if o.duration_seconds is not None:
         if o.iterations_explicit:
             fail("--iterations and --duration are mutually exclusive")
@@ -854,7 +866,8 @@ def run(o):
         "schema_version": 1, "status": "RUNNING",
         "openvino": _openvino_version(),
         "runtime": o.runtime,
-        "mode": o.mode, "threads": o.threads, "batch": o.batch, "warmup": o.warmup,
+        "mode": o.mode, "threads": o.threads, "batch": o.batch,
+        "dynamic_shape": o.dynamic_shape, "warmup": o.warmup,
         "iterations": None if o.duration_seconds is not None else o.iterations,
         "duration_seconds": o.duration_seconds,
         "rounds": o.rounds, "threshold": o.threshold,
@@ -884,11 +897,14 @@ def run(o):
 
             if single:
                 with _Timed(stage_timings, "read_model", o.step_timeout_seconds, marker_path):
-                    model = load_model(spec, o.model_root, o.input_shapes)
-                    reshape_model_batch(model, o.batch)
+                    model = load_model(spec, o.model_root, o.input_shapes,
+                                       o.dynamic_shape)
+                    if not o.dynamic_shape:
+                        reshape_model_batch(model, o.batch)
             else:
-                model = load_model(spec, o.model_root, o.input_shapes)
-                reshape_model_batch(model, o.batch)
+                model = load_model(spec, o.model_root, o.input_shapes, o.dynamic_shape)
+                if not o.dynamic_shape:
+                    reshape_model_batch(model, o.batch)
 
             model_dir = os.path.join(o.output, safe_id(spec.id))
             os.makedirs(model_dir, exist_ok=True)
@@ -960,7 +976,8 @@ def run(o):
                 compiled = session.compiled
                 result = {"model": spec.id, "family": spec.family, "precision": precision,
                           "runtime": o.runtime,
-                          "batch": o.batch, "sdpa_bf16_nodes": patched, "image_count":
+                          "batch": o.batch, "dynamic_shape": o.dynamic_shape,
+                          "sdpa_bf16_nodes": patched, "image_count":
                           len(samples), "ir": provenance,
                           "setup_seconds": time.monotonic() - setup_start,
                           "outputs": output_ports(compiled), "status": "PASS"}
