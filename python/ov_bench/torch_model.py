@@ -371,12 +371,14 @@ def _reshape_from_defaults(ov_model, shapes):
         pass
 
 
-def load_torch_model(path, input_shapes=None):
-    """Load a PyTorch model file/directory and convert it to OpenVINO."""
+def load_native_torch(path):
+    """Load the original PyTorch module for native baseline execution.
+
+    Returns ``(model, torch, metadata, default_shapes)`` without converting the
+    module to OpenVINO.
+    """
     path = Path(path)
     torch = _import_torch()
-    shapes = {str(name): [int(dim) for dim in dims]
-              for name, dims in (input_shapes or {}).items()}
     model_dir = hf_model_dir(path)
     default_shapes = {}
     if model_dir is not None:
@@ -391,6 +393,23 @@ def load_torch_model(path, input_shapes=None):
             "HuggingFace weight file %s requires a sibling config.json" % path)
     else:
         model, metadata = _load_torch_file(path, torch)
+    return model, torch, metadata, default_shapes
+
+
+def torch_forward_params(model):
+    return _forward_params(model)
+
+
+def unwrap_torch_output(output, torch):
+    return _unwrap_output(output, torch)
+
+
+def load_torch_model(path, input_shapes=None):
+    """Load a PyTorch model file/directory and convert it to OpenVINO."""
+    path = Path(path)
+    shapes = {str(name): [int(dim) for dim in dims]
+              for name, dims in (input_shapes or {}).items()}
+    model, torch, metadata, default_shapes = load_native_torch(path)
 
     effective_shapes = shapes or default_shapes
     example_input, effective_shapes = _build_example_input(

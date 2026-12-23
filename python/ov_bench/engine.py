@@ -82,6 +82,7 @@ class Options:
     output: str = ""
     start_signal: str = ""
     model_file: str = ""
+    runtime: str = "openvino"
     input_shapes: dict = field(default_factory=dict)
     random_samples: int = 10
     input_count: int = 10
@@ -93,6 +94,7 @@ class Options:
     seed: int = 43
     model: str = "all"
     precision: str = "FP32,BF16,FP16"
+    precision_explicit: bool = False
     mode: str = "performance"
     batch: int = 0
     batches: list = field(default_factory=lambda: [0])
@@ -121,6 +123,7 @@ class Options:
 _HEADERS = (
     "ov_bench --model-root DIR --output NEW_DIR [options]\n"
     "  --model all|MODEL_ID[,MODEL_ID]  --precisions FP32,BF16,FP16\n"
+    "  --runtime openvino|onnx|torch   Benchmark the original model natively (performance baseline)\n"
     "  --model-file FILE               Test an unregistered ONNX/XML/PyTorch model with native random inputs\n"
     "  --input-shape NAME=DIM[,DIM...]  Override one input shape; repeat per input\n"
     "  --samples 10 --seed 43          Generic random dataset size and seed\n"
@@ -227,6 +230,10 @@ def parse(argv):
             o.model_root = value
         elif key == "--model-file":
             o.model_file = value
+        elif key == "--runtime":
+            if value not in ("openvino", "onnx", "torch"):
+                fail("--runtime must be openvino, onnx, or torch")
+            o.runtime = value
         elif key == "--samples":
             o.random_samples = _positive_integer(value)
         elif key == "--input-count":
@@ -292,6 +299,7 @@ def parse(argv):
             o.model = value
         elif key == "--precisions":
             o.precision = value
+            o.precision_explicit = True
         elif key == "--mode":
             o.mode = value
         elif key == "--warmup":
@@ -371,6 +379,23 @@ def parse(argv):
         o.model_root = str(Path(o.model_file).parent)
     elif o.input_shapes or o.random_samples != 10:
         fail("--input-shape and --samples require --model-file")
+    if o.runtime != "openvino":
+        if not o.model_file:
+            fail("--runtime onnx|torch requires --model-file")
+        if o.mode != "performance":
+            fail("--runtime onnx|torch supports --mode performance only")
+        model_path_obj = Path(o.model_file)
+        if o.runtime == "onnx":
+            if model_path_obj.is_dir() or model_path_obj.suffix.lower() != ".onnx":
+                fail("--runtime onnx requires an .onnx model file")
+        elif not is_torch_model_path(model_path_obj):
+            fail("--runtime torch requires a PyTorch model file or HuggingFace checkpoint")
+        if o.precision_explicit:
+            if _split(o.precision) != ["FP32"]:
+                fail("Native ONNX/PyTorch baselines run the original FP32 model; "
+                     "use --precisions FP32, or the OpenVINO runtime for BF16/FP16")
+        else:
+            o.precision = "FP32"
     if not o.output or not o.model_root:
         fail("--output and --model-root are required")
     if o.hyper_threading is not None and o.mode in ("random-accuracy", "tolerance-search"):
@@ -828,6 +853,7 @@ def run(o):
     report = {
         "schema_version": 1, "status": "RUNNING",
         "openvino": _openvino_version(),
+        "runtime": o.runtime,
         "mode": o.mode, "threads": o.threads, "batch": o.batch, "warmup": o.warmup,
         "iterations": None if o.duration_seconds is not None else o.iterations,
         "duration_seconds": o.duration_seconds,
@@ -843,6 +869,8 @@ def run(o):
         "cases": [],
     }
     _write_json(os.path.join(o.output, "results.json"), report)
+    if o.runtime != "openvino":
+        return _run_native_framework(o, specs, report)
     single = o.mode == "single"
     marker_path = os.path.join(o.output, "timeout.json") if single else None
     all_passed = True
@@ -931,6 +959,7 @@ def run(o):
                 request = session.request()
                 compiled = session.compiled
                 result = {"model": spec.id, "family": spec.family, "precision": precision,
+                          "runtime": o.runtime,
                           "batch": o.batch, "sdpa_bf16_nodes": patched, "image_count":
                           len(samples), "ir": provenance,
                           "setup_seconds": time.monotonic() - setup_start,
@@ -970,7 +999,7 @@ def run(o):
                     request.infer()
 
                 if o.mode in ("performance", "all"):
-                    _run_performance(o, request, samples, result, out_dir)
+                    _run_performance(o, _OvRunner(request), samples, result, out_dir)
                 if o.mode in ("accuracy", "all"):
                     _run_accuracy(o, spec, model, request, compiled, samples, result, precision,
                                   marker_path)
@@ -989,6 +1018,60 @@ def run(o):
                               o.batch_explicit)
                 print("%s %s %s" % (spec.id, precision, result["status"]))
 
+        report["status"] = "PASS" if all_passed else "FAIL"
+        _write_json(os.path.join(o.output, "results.json"), report)
+        return 0 if all_passed else 1
+    except Exception as error:
+        report["status"] = "ERROR"
+        report["error"] = str(error)
+        if os.path.isdir(o.output):
+            _write_json(os.path.join(o.output, "results.json"), report)
+        raise
+
+def _run_native_framework(o, specs, report):
+    from . import framework
+
+    if len(specs) != 1:
+        fail("--runtime onnx|torch supports one --model-file")
+    process = process_identity()
+    report["process_identity"] = process
+    all_passed = True
+    try:
+        for spec in specs:
+            source_model = model_path(spec, o.model_root)
+            provenance = source_provenance(source_model)
+            model_dir = os.path.join(o.output, safe_id(spec.id))
+            out_dir = os.path.join(model_dir, "FP32")
+            os.makedirs(out_dir, exist_ok=True)
+            runner = framework.create_runner(o, source_model, out_dir)
+            samples = framework.generate_samples(o, spec.id, runner)
+            analysis = framework.input_analysis(o, spec, samples, runner)
+            _write_json(os.path.join(model_dir, "input_analysis.json"), analysis)
+            report["input_analysis"] = analysis
+            _write_json(os.path.join(o.output, "results.json"), report)
+            print("INPUT_ANALYSIS " + str(_clean(analysis)))
+
+            result = {
+                "model": spec.id, "family": spec.family, "precision": "FP32",
+                "runtime": runner.runtime, "batch": o.batch,
+                "sdpa_bf16_nodes": 0, "image_count": len(samples),
+                "ir": provenance, "framework": runner.framework_info(),
+                "setup_seconds": runner.setup_seconds,
+                "outputs": runner.output_ports(), "status": "PASS",
+                "effective_config": runner.effective_config(),
+            }
+            with runner.inference_context():
+                _run_performance(o, runner, samples, result, out_dir)
+                result["outputs"] = runner.output_ports()
+            framework.write_runtime_graph(out_dir, runner)
+            result["runtime_graph"] = "runtime_graph.json"
+            all_passed = all_passed and result["status"] == "PASS"
+            report["cases"].append(result)
+            _write_json(os.path.join(out_dir, "result.json"), result)
+            _write_json(os.path.join(o.output, "results.json"), report)
+            write_summary(os.path.join(o.output, "summary.tsv"), report["cases"],
+                          o.batch_explicit)
+            print("%s %s %s" % (spec.id, "FP32", result["status"]))
         report["status"] = "PASS" if all_passed else "FAIL"
         _write_json(os.path.join(o.output, "results.json"), report)
         return 0 if all_passed else 1
@@ -1048,7 +1131,21 @@ def _run_random_accuracy(o, specs):
     return _ra.run_random_accuracy(specs, random)
 
 
-def _run_performance(o, request, samples, result, out_dir):
+class _OvRunner:
+    def __init__(self, request):
+        self.request = request
+
+    def bind(self, sample):
+        bind_inputs(self.request, sample)
+
+    def infer(self):
+        self.request.infer()
+
+    def copy_outputs(self):
+        return copy_outputs(self.request)
+
+
+def _run_performance(o, runner, samples, result, out_dir):
     n = len(samples)
     sample_index = 0
     reuse = n == 1
@@ -1060,13 +1157,13 @@ def _run_performance(o, request, samples, result, out_dir):
         return sample
 
     if reuse:
-        bind_inputs(request, samples[0])
+        runner.bind(samples[0])
     for _ in range(o.warmup):
         if reuse:
-            request.infer()
+            runner.infer()
         else:
-            bind_inputs(request, next_sample())
-            request.infer()
+            runner.bind(next_sample())
+            runner.infer()
     if o.start_signal:
         _write_json(os.path.join(o.output, "ready.json"), {"status": "READY"})
         deadline = time.monotonic() + 600
@@ -1089,17 +1186,17 @@ def _run_performance(o, request, samples, result, out_dir):
         indices.append(sample_index)
         sample = next_sample()
         if not reuse:
-            bind_inputs(request, sample)
+            runner.bind(sample)
         start = time.monotonic()
-        request.infer()
+        runner.infer()
         latencies.append((time.monotonic() - start) * 1000.0)
     elapsed_seconds = time.monotonic() - measurement_start
     for _ in range(o.warmup):
         if reuse:
-            request.infer()
+            runner.infer()
         else:
-            bind_inputs(request, next_sample())
-            request.infer()
+            runner.bind(next_sample())
+            runner.infer()
     first_shape = list(samples[0].inputs[0][1].shape)
     batch_size = first_shape[0] if first_shape else 1
     stats = tensor_io.statistics(latencies, batch_size)
@@ -1121,9 +1218,9 @@ def _run_performance(o, request, samples, result, out_dir):
     validity = []
     finite_all = True
     for i in range(n):
-        bind_inputs(request, samples[i])
-        request.infer()
-        outputs = copy_outputs(request)
+        runner.bind(samples[i])
+        runner.infer()
+        outputs = runner.copy_outputs()
         finite = True
         output_metadata = []
         for p in range(len(outputs)):

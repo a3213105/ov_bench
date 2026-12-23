@@ -92,24 +92,61 @@ class TorchModelLoadingTests(unittest.TestCase):
         self.assertEqual(len(model.inputs), 1)
         self.assertEqual(len(model.outputs), 1)
 
-    def test_engine_cli_accepts_torch_model_file(self):
-        path = self._traced_file()
-        output = self.root / "report"
+    def _run_cli(self, *extra):
         environment = os.environ.copy()
         environment["PYTHONPATH"] = str(REPO / "python") + (
             os.pathsep + environment["PYTHONPATH"] if environment.get("PYTHONPATH") else "")
-        result = subprocess.run(
-            [sys.executable, "-m", "ov_bench", "--model-file", str(path),
-             "--input-shape", "x=1,3,8,8", "--mode", "performance",
-             "--precisions", "FP32", "--iterations", "1", "--warmup", "0",
-             "--threads", "2", "--cpu-pinning", "NO", "--perf-count", "NO",
-             "--output", str(output)],
+        return subprocess.run(
+            [sys.executable, "-m", "ov_bench", *extra],
             env=environment, capture_output=True, text=True, timeout=120)
+
+    def test_engine_cli_accepts_torch_model_file(self):
+        path = self._traced_file()
+        output = self.root / "report"
+        result = self._run_cli(
+            "--model-file", str(path), "--input-shape", "x=1,3,8,8",
+            "--mode", "performance", "--precisions", "FP32",
+            "--iterations", "1", "--warmup", "0", "--threads", "2",
+            "--cpu-pinning", "NO", "--perf-count", "NO", "--output", str(output))
         self.assertEqual(result.returncode, 0, result.stderr)
         report = json.loads((output / "results.json").read_text())
         self.assertEqual(report["cases"][0]["status"], "PASS")
         self.assertIn("pytorch", report["cases"][0]["ir"])
         self.assertIn("pytorch_md5", report["cases"][0]["ir"])
+
+    def test_native_torch_performance_baseline(self):
+        path = self._traced_file()
+        output = self.root / "torch_baseline"
+        result = self._run_cli(
+            "--model-file", str(path), "--input-shape", "x=1,3,8,8",
+            "--runtime", "torch", "--mode", "performance",
+            "--iterations", "2", "--warmup", "0", "--threads", "2",
+            "--cpu-pinning", "NO", "--perf-count", "NO",
+            "--no-performance-output-files", "--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((output / "results.json").read_text())
+        case = report["cases"][0]
+        self.assertEqual(report["runtime"], "torch")
+        self.assertEqual(case["runtime"], "torch")
+        self.assertEqual(case["precision"], "FP32")
+        self.assertEqual(case["framework"]["runtime"], "torch")
+        self.assertEqual(case["performance"]["iterations"], 2)
+        self.assertEqual(case["status"], "PASS")
+        self.assertTrue((output / "summary.tsv").is_file())
+        self.assertTrue((output / "add_one_traced" / "input_analysis.json").is_file())
+
+    def test_native_torch_baseline_is_performance_only(self):
+        path = self._traced_file()
+        result = self._run_cli(
+            "--model-file", str(path), "--input-shape", "x=1,3,8,8",
+            "--runtime", "torch", "--mode", "accuracy",
+            "--output", str(self.root / "rejected"))
+        self.assertEqual(result.returncode, 2)
+        result = self._run_cli(
+            "--model-file", str(path), "--input-shape", "x=1,3,8,8",
+            "--runtime", "torch", "--mode", "performance",
+            "--precisions", "FP32,BF16", "--output", str(self.root / "rejected2"))
+        self.assertEqual(result.returncode, 2)
 
 
 if __name__ == "__main__":

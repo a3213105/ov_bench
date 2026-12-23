@@ -146,6 +146,10 @@ differences between the backends:
 - BF16 outputs materialize through the Python runtime as a bit-identical
   float16 value view, so byte-level md5 comparisons match the native raw-byte
   handling.
+- Native `--runtime onnx|torch` performance baselines are implemented only by
+  the Python backend for the multi-instance performance stage. Within the
+  Python backend, generic random inputs use the same seeded stream for the
+  OpenVINO run and the native ONNX Runtime/PyTorch baseline.
 
 ## Testing a new model
 
@@ -221,7 +225,7 @@ family-specific graph rewrites (e.g. the ViT SDPA BF16 rewrite).
 | Purpose | Entry points |
 |---|---|
 | Backend selector (C++/Python, same CLI) | [ov_bench](../ov_bench) (root script), [scripts/build_cpp.sh](../scripts/build_cpp.sh) |
-| Python backend (all modes, same report layout) | [python/ov_bench/engine.py](../python/ov_bench/engine.py) via `python -m ov_bench` |
+| Python backend (all modes, same report layout) | [python/ov_bench/engine.py](../python/ov_bench/engine.py) via `python -m ov_bench`; native ONNX Runtime/PyTorch baselines in [python/ov_bench/framework.py](../python/ov_bench/framework.py) |
 | Native shared functionality | [src/core.cpp](../src/core.cpp), [src/stability.cpp](../src/stability.cpp), [src/image.cpp](../src/image.cpp) |
 | Random accuracy and tolerance search | [src/random_accuracy.cpp](../src/random_accuracy.cpp), [tools/random_reference_worker.py](../tools/random_reference_worker.py) |
 | Accuracy summaries | [tools/summarize_random_accuracy.py](../tools/summarize_random_accuracy.py), [tools/summarize_random_accuracy_versions.py](../tools/summarize_random_accuracy_versions.py) |
@@ -336,6 +340,11 @@ converted without an architecture (use a TorchScript/pickled module or a
 HuggingFace directory). Provenance in `results.json` records the PyTorch path
 and hash (or `config_md5` and weight file sizes for HuggingFace directories).
 The native C++ engine currently accepts ONNX and XML/BIN only.
+
+For the multi-instance performance comparison baseline, `tools/ov_bench_multi.sh`
+accepts `--runtime onnx|torch` and runs the original ONNX Runtime or PyTorch
+model without converting it to OpenVINO. See
+[Native ONNX Runtime / PyTorch multi-instance baseline](#native-onnx-runtime--pytorch-multi-instance-baseline).
 
 The model's input names, element types and partial shapes are printed before
 input generation, and recorded in `results.json` and
@@ -592,6 +601,50 @@ topology-specific 15-process / 6-physical-core-plus-HT Python reference runner
 is archived under `tmp/examples/tools/` for reproducibility only. Cross-process
 stability is compared through `ov_bench --mode compare-stability`, never a
 separate executable.
+
+### Native ONNX Runtime / PyTorch multi-instance baseline
+
+`tools/ov_bench_multi.sh` accepts `--runtime onnx|torch` to benchmark the
+original ONNX Runtime or PyTorch model as the performance comparison baseline
+for multi-instance waves. This baseline is used only by the multi-instance
+performance stage: `--runtime` requires `--mode multi` and is rejected by the
+single-process and core-scaling stages. It also requires raw `--model-file`
+targets (the `generic` suite), and runs the original FP32 model (omit
+`--precisions` or pass `--precisions FP32`).
+
+All performance settings match the OpenVINO multi-instance run: `--threads`,
+`--instances`, `--warmup`, `--iterations`/`--duration`, `--batch`,
+`--sync-start`, `--taskset-bind`, `--perf-count`, `--hyper-threading`, the
+generic random-input dataset/seed defaults, and the cyclic input cursor across
+warmup, timed inference and cooldown. Workers are launched through the Python
+backend: `--threads` maps to ORT `intra_op_num_threads` (with one inter-op
+thread, sequential execution and graph optimization enabled) and to
+`torch.set_num_threads` (with one inter-op thread). OpenVINO's internal CPU
+pinning and hyper-threading properties have no ORT/PyTorch equivalent; bound
+waves still use external `taskset` affinity, and unbound hyper-threading waves
+pass the doubled thread count.
+
+```bash
+tools/ov_bench_multi.sh --runtime onnx --mode multi \
+  --model-file /path/to/new_model.onnx --input-shape pixel_values=1,3,224,224 \
+  --threads 12 --taskset-bind 0 --instances 1,2,4 \
+  --warmup 3 --iterations 200 --run-dir reports/baseline_onnx
+
+tools/ov_bench_multi.sh --runtime torch --mode multi \
+  --model-file /path/to/traced_model.pt --input-shape input=1,3,224,224 \
+  --threads 12 --taskset-bind 0 --instances 1,2,4 \
+  --warmup 3 --iterations 200 --run-dir reports/baseline_torch
+```
+
+Baseline workers write the same `results.json` / `summary.tsv` files and feed
+the same `multi_instance_summary.tsv`; their result trees are separated under
+`multi_instance/<suite>/<model>/bind_<n>/runtime_<runtime>/`. Case records
+carry `runtime` and a `framework` block (ORT/PyTorch version, provider and
+thread configuration), and `effective_config` records the requested affinity
+and thread settings. The root `ov_bench` selector automatically uses the Python
+backend when `--runtime onnx|torch` is present; the native C++ engine does not
+implement this baseline. ONNX Runtime and PyTorch are optional Python
+dependencies (`scripts/install_env.sh --with-optional-python`).
 
 [Memory diagnostics](../examples/tools/check_precision_memory.py) measure the Python native
 runtime's RSS/PSS in fresh processes, not the C++ application's memory.

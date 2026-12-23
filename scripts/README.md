@@ -138,6 +138,19 @@ allocation is not restricted to that NUMA node (there is no `--membind`).
 Outputs are separated under `multi_instance/<suite>/<model>/bind_1/` and
 `bind_0/`. The aggregate TSV includes `taskset_bind` (1 or 0) for each wave.
 
+`tools/ov_bench_multi.sh` also accepts `--runtime onnx|torch` for the
+multi-instance performance comparison baseline: the original ONNX Runtime or
+PyTorch model runs instead of the OpenVINO model, with the same worker
+configuration (`--threads`, `--warmup`, `--iterations`/`--duration`, `--batch`,
+`--sync-start`, `--taskset-bind`, `--perf-count`, `--hyper-threading`). It is
+limited to `--mode multi`, raw `--model-file` targets (`generic` suite), and
+FP32 (`--precisions` defaults to `FP32` or may be passed explicitly). Workers
+use the Python backend (the C++ binary is not required for these runs), and
+results are separated under
+`multi_instance/<suite>/<model>/bind_<n>/runtime_<runtime>/` while feeding the
+same `multi_instance_summary.tsv`. Single-process and core-scaling stages
+reject `--runtime onnx|torch`.
+
 ```bash
 bash /home/sgui/2026/ov_bench/tools/ov_bench_all.sh \
   --binary /path/to/ov_bench \

@@ -13,7 +13,9 @@ SUITES="${SUITES:-dinov3,yolo-world,pred,unet}"
 SUITES_EXPLICIT=0
 MODEL_FILES_CSV=""
 GENERIC_INPUT_SHAPES=()
+RUNTIME="${RUNTIME:-openvino}"
 PRECISIONS="${PRECISIONS:-FP32,BF16,FP16}"
+PRECISIONS_EXPLICIT=0
 THREADS="${THREADS:-12}"
 BATCH="${BATCH:-0}"
 WARMUP="${WARMUP:-1}"
@@ -44,8 +46,10 @@ Usage: <ov_bench test entrypoint> --binary FILE [options]
 	--mode single|multi|all       default: single
 	--suites CSV                  dinov3,yolo-world,pred,unet (or: generic) by default
 	--model-file FILE[,FILE...]    Arbitrary ONNX/XML model(s); selects the generic suite
+	--runtime openvino|onnx|torch  Native ONNX Runtime/PyTorch performance baseline
+	                              (multi-instance performance only; raw --model-file)
 	--input-shape NAME=DIMS        Optional dynamic input shape for generic models (repeatable)
-	--precisions CSV              FP32,BF16,FP16 by default
+	--precisions CSV              FP32,BF16,FP16 by default (FP32 for native baselines)
 	--threads N                   OV threads per process (default: 12);
 																bound multi workers use N physical cores + all siblings
 	--batch 0|N[,0|N...]         Dynamic batch (0) or static batch sizes; default: 0
@@ -88,6 +92,7 @@ while (($#)); do
 			--numactl-bind=*) TASKSET_BIND="${1#*=}"; shift; continue ;;
 			--single-numa-node=*) SINGLE_NUMA_NODE_OPTION="${1#*=}"; shift; continue ;;
 			--model-file=*) MODEL_FILES_CSV="${1#*=}"; shift; continue ;;
+			--runtime=*) RUNTIME="${1#*=}"; shift; continue ;;
 			--input-shape=*) GENERIC_INPUT_SHAPES+=("${1#*=}"); shift; continue ;;
 			--core-scaling=*) CORE_SCALING_COUNTS="${1#*=}"; shift; continue ;;
 		-h|--help) usage; exit 0 ;;
@@ -105,12 +110,13 @@ while (($#)); do
 		--pred-manifest) PRED_MANIFEST="$2" ;;
 		--suites) SUITES="$2"; SUITES_EXPLICIT=1 ;;
 		--model-file) MODEL_FILES_CSV="$2" ;;
+		--runtime) RUNTIME="$2" ;;
 		--input-shape) GENERIC_INPUT_SHAPES+=("$2") ;;
 		--dinov3-models) DINO_MODELS="$2" ;;
 		--yolo-world-models) YOLO_MODELS="$2" ;;
 		--pred-models) PRED_MODELS="$2" ;;
 		--unet-models) UNET_MODELS="$2" ;;
-		--precisions) PRECISIONS="$2" ;;
+		--precisions) PRECISIONS="$2"; PRECISIONS_EXPLICIT=1 ;;
 		--threads) THREADS="$2" ;;
 		--batch) BATCH="$2" ;;
 		--warmup) WARMUP="$2" ;;

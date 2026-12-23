@@ -22,6 +22,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND="${OVBENCH_BACKEND:-}"
 CPP_BIN="${OVBENCH_CPP_BIN:-}"
 PYTHON_BIN="${OVBENCH_PYTHON:-python3}"
+RUNTIME=""
 ARGS=()
 
 while (($#)); do
@@ -30,12 +31,27 @@ while (($#)); do
 		--backend=*) BACKEND="${1#*=}"; shift; continue ;;
 		--binary) CPP_BIN="${2:?missing value for --binary}"; shift 2; continue ;;
 		--binary=*) CPP_BIN="${1#*=}"; shift; continue ;;
+		--runtime)
+			RUNTIME="${2:?missing value for --runtime}"
+			[[ "$RUNTIME" == "openvino" ]] || ARGS+=("$1" "$2")
+			shift 2
+			continue
+			;;
+		--runtime=*)
+			RUNTIME="${1#*=}"
+			[[ "$RUNTIME" == "openvino" ]] || ARGS+=("$1")
+			shift
+			continue
+			;;
 		*) ARGS+=("$1"); shift ;;
 	esac
 done
 
 if [[ -z "$BACKEND" ]]; then
-	if [[ -n "${CPP_BIN:-}" && -x "$CPP_BIN" ]] || [[ -x "$ROOT/build/ov_bench" ]]; then
+	if [[ "$RUNTIME" == "onnx" || "$RUNTIME" == "torch" ]]; then
+		# Native framework baselines execute the original model in Python.
+		BACKEND="python"
+	elif [[ -n "${CPP_BIN:-}" && -x "$CPP_BIN" ]] || [[ -x "$ROOT/build/ov_bench" ]]; then
 		BACKEND="cpp"
 	else
 		BACKEND="python"
@@ -48,6 +64,10 @@ case "$BACKEND" in
 		exec "$PYTHON_BIN" -m ov_bench "${ARGS[@]}"
 		;;
 	cpp)
+		if [[ "$RUNTIME" == "onnx" || "$RUNTIME" == "torch" ]]; then
+			echo "The native --runtime $RUNTIME baseline requires the Python backend; omit --backend or pass --backend python" >&2
+			exit 2
+		fi
 		BIN="${CPP_BIN:-$ROOT/build/ov_bench}"
 		if [[ ! -x "$BIN" ]]; then
 			echo "C++ ov_bench binary not found at: $BIN" >&2

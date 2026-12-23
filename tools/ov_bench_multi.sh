@@ -43,6 +43,10 @@ run_multi_instance_model() {
 		if [[ -n "$PRED_MANIFEST" ]]; then input_count=manifest; else input_count="${INPUT_COUNT:-10}"; fi
 	fi
 	local -a cmd=()
+	local -a runner_cmd=("$BINARY")
+	if [[ "$RUNTIME" != "openvino" ]]; then
+		runner_cmd=("$OV_BENCH_ROOT/ov_bench" "--backend" "python")
+	fi
 	for ((index = 0; index < instance_count; index++)); do
 		worker_dir="$wave_dir/instance_$(printf '%03d' $((index + 1)))"
 		output_dir="$worker_dir/results"
@@ -55,15 +59,16 @@ run_multi_instance_model() {
 		fi
 		worker_dirs+=("$worker_dir")
 		cmd=(
-			"$BINARY" --mode performance "${MODEL_CMD_ARGS[@]}" "${INPUT_CMD_ARGS[@]}"
+			"${runner_cmd[@]}" --mode performance "${MODEL_CMD_ARGS[@]}" "${INPUT_CMD_ARGS[@]}"
 			--precisions "$precision" --threads "$WAVE_THREADS"
 			--warmup "$WARMUP" "${PERFORMANCE_ARGS[@]}" -batch "$BATCH"
 			--cpu-pinning "$([[ "$TASKSET_BIND" == "1" ]] && echo YES || echo NO)"
 			--perf-count "$PERF_COUNT" --output "$output_dir" --no-performance-output-files
 		)
+		if [[ "$RUNTIME" != "openvino" ]]; then cmd+=(--runtime "$RUNTIME"); fi
 		if (( TASKSET_BIND == 0 )); then cmd+=(--hyper-threading "$WAVE_HYPER_THREADING"); fi
 		if (( SYNC_START == 1 )); then cmd+=(--start-signal "$wave_dir/start.signal"); fi
-		log "MULTI START suite=$suite model=$model precision=$precision batch=$BATCH input_count=$input_count instances=$instance_count threads_per_instance=$WAVE_THREADS base_threads=$INSTANCE_THREADS hyper_threading=$WAVE_HYPER_THREADING worker=$((index + 1)) taskset_bind=$TASKSET_BIND sync_start=$SYNC_START numa=${numa_node:-<none>} cpus=${cpu_list:-<unbound>}"
+		log "MULTI START suite=$suite model=$model precision=$precision runtime=$RUNTIME batch=$BATCH input_count=$input_count instances=$instance_count threads_per_instance=$WAVE_THREADS base_threads=$INSTANCE_THREADS hyper_threading=$WAVE_HYPER_THREADING worker=$((index + 1)) taskset_bind=$TASKSET_BIND sync_start=$SYNC_START numa=${numa_node:-<none>} cpus=${cpu_list:-<unbound>}"
 		if (( TASKSET_BIND == 1 )); then
 			taskset --cpu-list "$cpu_list" "${cmd[@]}" >"$worker_log" 2>&1 &
 		else
@@ -111,7 +116,7 @@ run_multi_instance_model() {
 	done
 	(( failed == 0 )) || return 1
 	aggregate_instance_results "$case_root" "$suite" "$model" "$precision" "$instance_count" "${worker_dirs[@]}"
-	log "MULTI DONE suite=$suite model=$model precision=$precision instances=$instance_count threads_per_instance=$WAVE_THREADS hyper_threading=$WAVE_HYPER_THREADING"
+	log "MULTI DONE suite=$suite model=$model precision=$precision runtime=$RUNTIME instances=$instance_count threads_per_instance=$WAVE_THREADS hyper_threading=$WAVE_HYPER_THREADING"
 }
 
 run_multi_instance_matrix() {
@@ -164,6 +169,7 @@ run_multi_instance_matrix() {
 					for count in "${instance_counts[@]}"; do
 						for precision in "${precision_list[@]}"; do
 							model_output="$RUN_DIR/multi_instance/$suite/$(model_dir_name "$model" "$suite")/bind_${TASKSET_BIND}"
+							[[ "$RUNTIME" != "openvino" ]] && model_output+="/runtime_${RUNTIME}"
 							(( TASKSET_BIND == 0 )) && model_output+="/ht_${WAVE_HYPER_THREADING}"
 							for SYNC_START in "${sync_modes[@]}"; do
 								case_root="$model_output/i${count}/${precision}/sync_${SYNC_START}"

@@ -37,7 +37,11 @@ validate_suites() {
 validate_common() {
 	local batch_value
 	local -A seen_batch_values=()
-	if [[ -z "$BINARY" ]]; then echo "--binary is required" >&2; exit 2; fi
+        case "$RUNTIME" in
+                openvino|onnx|torch) ;;
+                *) echo "--runtime must be openvino, onnx or torch, got: $RUNTIME" >&2; exit 2 ;;
+        esac
+        if [[ -z "$BINARY" && "$RUNTIME" == "openvino" ]]; then echo "--binary is required" >&2; exit 2; fi
 	if [[ ! "$THREADS" =~ ^[1-9][0-9]*$ ]]; then echo "--threads must be positive, got: $THREADS" >&2; exit 2; fi
 
 	if [[ "$BATCH" == -1 ]]; then BATCH=0; fi
@@ -86,6 +90,28 @@ validate_common() {
 		contains_suite pred || { echo "--input-count requires the pred suite" >&2; exit 2; }
 		[[ -z "$PRED_MANIFEST" ]] || { echo "--input-count cannot be combined with --pred-manifest" >&2; exit 2; }
 	fi
+        if [[ "$RUNTIME" != "openvino" ]]; then
+                if [[ "$MODE" != "multi" ]]; then
+                        echo "--runtime $RUNTIME is only supported by the multi-instance performance stage (--mode multi)" >&2
+                        exit 2
+                fi
+                if [[ "${OVB_STAGE_ACTIVE:-all}" != "multi" && "${OVB_STAGE_ACTIVE:-all}" != "all" ]]; then
+                        echo "--runtime $RUNTIME is only supported by the multi-instance stage" >&2
+                        exit 2
+                fi
+                [[ "$(trim_csv "$SUITES")" == "generic" ]] || {
+                        echo "--runtime $RUNTIME requires arbitrary --model-file targets (generic suite only)" >&2
+                        exit 2
+                }
+                if (( PRECISIONS_EXPLICIT == 1 )); then
+                        [[ "$(trim_csv "$PRECISIONS")" == "FP32" ]] || {
+                                echo "--runtime $RUNTIME runs the original FP32 model; use --precisions FP32" >&2
+                                exit 2
+                        }
+                else
+                        PRECISIONS="FP32"
+                fi
+        fi
 	return 0
 }
 
@@ -137,12 +163,14 @@ resolve_instances() {
 
 validate_paths() {
 	local path
-	for path in "$BINARY"; do
-		if [[ ! -e "$path" ]]; then echo "Required path not found: $path" >&2; exit 1; fi
-	done
+	if [[ -n "$BINARY" ]]; then
+		for path in "$BINARY"; do
+			if [[ ! -e "$path" ]]; then echo "Required path not found: $path" >&2; exit 1; fi
+		done
+	fi
 	if contains_suite generic; then
 		for path in "${MODEL_FILES[@]}"; do
-			if [[ ! -f "$path" ]]; then echo "Model file not found: $path" >&2; exit 1; fi
+			if [[ ! -e "$path" ]]; then echo "Model file not found: $path" >&2; exit 1; fi
 		done
 	fi
 	if contains_suite dinov3 || contains_suite yolo-world; then

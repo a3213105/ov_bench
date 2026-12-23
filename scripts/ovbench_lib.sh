@@ -114,6 +114,7 @@ ovb_dry_run() {
 	echo "[DRY-RUN] STAGE=$OVB_STAGE_ACTIVE"
 	echo "[DRY-RUN] RUN_DIR=$RUN_DIR"
 	echo "[DRY-RUN] BINARY=$BINARY"
+	echo "[DRY-RUN] RUNTIME=$RUNTIME"
 	echo "[DRY-RUN] MODEL_FILES=$MODEL_FILES_CSV"
 	echo "[DRY-RUN] SUITES=$SUITES DINO=$DINO_MODELS YOLO=$YOLO_MODELS PRED=$PRED_MODELS UNET=$UNET_MODELS"
 	echo "[DRY-RUN] PRECISIONS=$PRECISIONS THREADS=$THREADS WARMUP=$WARMUP ITERATIONS=$ITERATIONS ROUNDS=$ROUNDS"
@@ -141,7 +142,9 @@ ovb_init() {
 		return 0
 	fi
 
-	[[ -x "$BINARY" ]] || { echo "ov_bench binary not executable: $BINARY" >&2; return 1; }
+	if [[ "$RUNTIME" == "openvino" || -n "$BINARY" ]]; then
+		[[ -x "$BINARY" ]] || { echo "ov_bench binary not executable: $BINARY" >&2; return 1; }
+	fi
 	mkdir -p "$RUN_DIR"
 	MASTER_LOG="$RUN_DIR/master.log"
 	touch "$MASTER_LOG"
@@ -159,7 +162,7 @@ ovb_init() {
 		printf 'PRECISIONS="%s"\n' "$PRECISIONS"
 	} > "$RUN_DIR/ovb_config.env"
 	log "STAGE=$OVB_STAGE_ACTIVE RUN_DIR=$RUN_DIR"
-	log "BINARY=$BINARY"
+	log "BINARY=$BINARY RUNTIME=$RUNTIME"
 	log "MODEL_FILES=$MODEL_FILES_CSV SUITES=$SUITES PRECISIONS=$PRECISIONS THREADS=$THREADS WARMUP=$WARMUP BATCH=$BATCH"
 	return 0
 }
