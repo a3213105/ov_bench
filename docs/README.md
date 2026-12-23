@@ -1,9 +1,12 @@
 # OpenVINO C++/Python model inference benchmark
 
 All standard native inference, accuracy, performance, stability and regression modes
-use [src/main.cpp](../src/main.cpp). CMake builds one executable:
-`ov_bench`. Model-specific schemas, input preparation and graph policies
-are in [src/application.cpp](../src/application.cpp).
+use [src/main.cpp](../src/main.cpp). CMake builds the main executable
+`ov_bench`; the optional `pred_memory` native memory diagnostic target is built
+only with `-DOVBENCH_BUILD_MEMORY=ON` (see
+[Native runtime memory and release diagnostics](#native-runtime-memory-and-release-diagnostics)).
+Model-specific schemas, input preparation and graph policies are in
+[src/application.cpp](../src/application.cpp).
 
 The same user-visible surface (CLI flags, `results.json` / `summary.tsv` layout,
 all modes) is also provided by a Python backend in
@@ -22,11 +25,11 @@ Layout:
 
 | Directory | Content |
 |---|---|
-| `src/` | C++ sources (`main.cpp`, `core.cpp`, ...) |
+| `src/` | C++ sources (`main.cpp`, `application.cpp`, `core.cpp`, `memory.cpp`, ...) |
 | `include/ov_bench/` | C++ headers |
 | `python/` | Python backend package (`python -m ov_bench`) |
-| `tools/` | Shell test-item/orchestration entry points and Python benchmark/reference/report tools |
-| `tests/` | C++ regression support and Python unit/integration tests |
+| `tools/` | Shell test-item/orchestration entry points and Python reference/report/memory-diagnostic tools |
+| `tests/` | C++ regression support and Python unit/integration tests (`test_*.py`) |
 | `scripts/` | Shared shell pipeline configuration, build, validation, NUMA and summary helpers |
 | `examples/` | Model-specific reference scripts, tools and validation for the documented image models |
 | `docs/` | This README |
@@ -36,11 +39,11 @@ Layout:
 | Layer | Main files | Responsibility |
 |---|---|---|
 | Backend selector | Root [`ov_bench`](../ov_bench) | One CLI entry point; selects C++ or Python via `--backend` / `OVBENCH_BACKEND` |
-| Native engine | `src/`, `include/ov_bench/`, `CMakeLists.txt` | `main.cpp` dispatches modes; `application.cpp` owns model adapters; `core.cpp`, `image.cpp`, `random_accuracy.cpp` and `stability.cpp` implement shared inference workflows |
-| Python engine | `python/ov_bench/` | Independent engine with matching CLI/report conventions; modules divide engine dispatch, model/application handling, sessions, image preprocessing, random accuracy, stability and tensor I/O |
+| Native engine | `src/`, `include/ov_bench/`, `CMakeLists.txt` | `main.cpp` dispatches modes; `application.cpp` owns model adapters; `core.cpp`, `image.cpp`, `random_accuracy.cpp` and `stability.cpp` implement shared inference workflows; `memory.cpp` provides the optional `pred_memory` diagnostic target |
+| Python engine | `python/ov_bench/` | Independent engine with matching CLI/report conventions; modules divide engine dispatch, model/application handling, sessions, image preprocessing, random accuracy, stability, tensor I/O, PyTorch model loading and native ONNX Runtime/PyTorch baselines |
 | Pipeline | `scripts/build_cpp.sh`, `tools/ov_bench_*.sh`, `scripts/` | Native build entrypoint; reusable all-items/item orchestration; shared argument parsing, validation, CPU allocation and summary merge |
-| Reference utilities | `tools/*.py`, `examples/` | Dataset/reference export, framework workers, report summarizers and model-specific image workflows; these are separate from the generic engine |
-| Validation | `tests/`, `examples/tests/` | Native regression support, backend/unit tests and real-image preprocessing checks |
+| Reference utilities | `tools/*.py`, `examples/` | Dataset/reference export, framework workers, report summarizers, native runtime memory/MLAS diagnostics and model-specific image workflows; these are separate from the generic engine |
+| Validation | `tests/`, `examples/tests/` | Native regression support, backend/unit tests (random accuracy, PyTorch loading, native baselines, runtime memory summaries, MLAS release tool) and real-image preprocessing checks |
 
 The root `ov_bench` script prefers an executable `build/ov_bench` (or
 `OVBENCH_CPP_BIN`) when no backend is selected; otherwise it runs the Python
@@ -58,6 +61,7 @@ select `--suites dinov3,yolo-world,pred,unet`; arbitrary models use
 | DINOv3 | `dinov3-convnext-tiny-pretrain-lvd1689m`, `dinov3-convnext-small-pretrain-lvd1689m`, `dinov3-convnext-base-pretrain-lvd1689m`, `dinov3-convnext-large-pretrain-lvd1689m`, `dinov3-vits16-pretrain-lvd1689m`, `dinov3-vits16plus-pretrain-lvd1689m`, `dinov3-vitb16-pretrain-lvd1689m`, `dinov3-vitl16-pretrain-lvd1689m`, `dinov3-vith16plus-pretrain-lvd1689m`, `dinov3-vit7b16-pretrain-lvd1689m` | Existing XML/BIN IR, RGB normalized NCHW 224 |
 | YOLO-World | `v2:640`, `v2:1280`, `v2.1:640`, `v2.1:1280` | Existing XML/BIN IR, letterboxed RGB; three raw heads |
 | UNet | `unet_carvana_scale0.5_epoch2`, `unet_carvana_scale1.0_epoch2` | Existing XML/BIN IR; cubic resize to the deployment scale (0.5 / 1.0 of source), unnormalized 0..1 RGB, no crop |
+| Prediction (`pred`) | `26Q2_round13_run2_e40_no_map_attn`, `ped_26Q1_history_data_gen4_800v2_issue2_e23_refine`, `vehicle_q2_release_v0_w_leading_25` | Existing ONNX models with synthetic multi-input tensors; 11 / 5 / 15 output ports |
 These are numerical inference tests, not detection decoding/NMS or business
 quality evaluation.
 
@@ -72,6 +76,11 @@ are listed in [scripts/install_env.sh](../scripts/install_env.sh) (`bash
 scripts/install_env.sh`; add `--python-only`, `--system-only`,
 `--with-optional-python` or `--dry-run` as needed). Run the commands below from
 the repository root.
+
+To also build the optional native memory diagnostic target (`pred_memory`),
+configure with `-DOVBENCH_BUILD_MEMORY=ON` and ensure ONNX Runtime development
+headers (`onnxruntime_cxx_api.h`) and its shared library are discoverable by
+CMake. `scripts/build_cpp.sh` builds only the `ov_bench` target.
 
 ```bash
 CPP=$PWD
@@ -119,9 +128,10 @@ command line:
 `OVBENCH_CPP_BIN` points at a built `ov_bench`; `OVBENCH_PYTHON` chooses
 the Python interpreter. Without an explicit selection a runnable
 `build/ov_bench` (or `OVBENCH_CPP_BIN`) selects `cpp`, otherwise the
-Python backend is used. Direct `python -m ov_bench` invocation needs the
-package installed or `PYTHONPATH="$CPP/python"`; the root selector sets that
-path automatically.
+Python backend is used; `--runtime onnx|torch` selects `python`
+automatically and an explicit `--backend cpp` is rejected. Direct
+`python -m ov_bench` invocation needs the package installed or
+`PYTHONPATH="$CPP/python"`; the root selector sets that path automatically.
 
 Covered modes on both backends: `performance`, `accuracy`, `stability`, `all`,
 `preprocess`, `single`, `random-accuracy`, `tolerance-search`, `self-test`,
@@ -147,9 +157,11 @@ differences between the backends:
   float16 value view, so byte-level md5 comparisons match the native raw-byte
   handling.
 - Native `--runtime onnx|torch` performance baselines are implemented only by
-  the Python backend for the multi-instance performance stage. Within the
-  Python backend, generic random inputs use the same seeded stream for the
-  OpenVINO run and the native ONNX Runtime/PyTorch baseline.
+  the Python backend. The engine-level form requires `--model-file` and
+  `--mode performance`; the pipeline additionally supports it for the
+  multi-instance performance stage. Within the Python backend, generic random
+  inputs use the same seeded stream for the OpenVINO run and the native ONNX
+  Runtime/PyTorch baseline.
 
 ## Testing a new model
 
@@ -161,8 +173,8 @@ is required: inputs are generated natively (see [Generic Model Files](#generic-m
 
 ```bash
 bash scripts/build_cpp.sh --openvino-dir /path/to/openvino/cmake
-source build/ov_bench_runtime.env      # runtime LD_LIBRARY_PATH
-bash build/ov_bench --mode self-test   # smoke test before real runs
+source build/ov_bench_runtime.env   # runtime LD_LIBRARY_PATH
+build/ov_bench --mode self-test     # smoke test before real runs
 ```
 
 2) **Full test** — every pipeline item (single-process
@@ -176,7 +188,7 @@ tools/ov_bench_all.sh --binary build/ov_bench \
   --model-file /path/to/new_model.xml \
   --input-shape pixel_values=1,3,224,224 \
   --mode all --precisions FP32,BF16,FP16 \
-  --threads 12 --warmup 3 --iterations 200 --rounds 10 \
+  --threads 12 --warmup 3 --iterations 200 --stability-rounds 10 \
   --core-scaling 1,2,4,8 --taskset-bind 1 \
   --run-dir reports/new_model_$(date +%Y%m%d_%H%M%S)
 ```
@@ -213,7 +225,8 @@ Pipeline `--mode` accepts `single|multi|all` (which items run); the binary
 `--mode` selects the engine stage (`performance|accuracy|stability|all|
 preprocess|single|random-accuracy|tolerance-search|self-test|gather-guard|
 compare-stability`). Sub-budget flags apply to both: `--precisions` subset,
-`--iterations N` or `--duration SECONDS`, `--batch`, `--perf-count`.
+`--iterations N` or `--duration SECONDS`, `--batch`, `--perf-count`; the
+pipeline also accepts `--stability-rounds N`.
 
 Notes: native random inputs are not business-correct data — `--manifest` +
 `--prepared-inputs` (see [Prepared references](#prepared-references-and-diagnostic-modes))
@@ -226,7 +239,12 @@ family-specific graph rewrites (e.g. the ViT SDPA BF16 rewrite).
 |---|---|
 | Backend selector (C++/Python, same CLI) | [ov_bench](../ov_bench) (root script), [scripts/build_cpp.sh](../scripts/build_cpp.sh) |
 | Python backend (all modes, same report layout) | [python/ov_bench/engine.py](../python/ov_bench/engine.py) via `python -m ov_bench`; native ONNX Runtime/PyTorch baselines in [python/ov_bench/framework.py](../python/ov_bench/framework.py) |
+| Python backend modules | [python/ov_bench/application.py](../python/ov_bench/application.py), [session.py](../python/ov_bench/session.py), [image.py](../python/ov_bench/image.py), [random_accuracy.py](../python/ov_bench/random_accuracy.py), [stability.py](../python/ov_bench/stability.py), [tensor_io.py](../python/ov_bench/tensor_io.py), [torch_model.py](../python/ov_bench/torch_model.py), [selftest.py](../python/ov_bench/selftest.py) |
+| PyTorch model loading (Python backend) | [python/ov_bench/torch_model.py](../python/ov_bench/torch_model.py) |
 | Native shared functionality | [src/core.cpp](../src/core.cpp), [src/stability.cpp](../src/stability.cpp), [src/image.cpp](../src/image.cpp) |
+| Self-test / gather guard | [include/ov_bench/self_test.hpp](../include/ov_bench/self_test.hpp), [python/ov_bench/selftest.py](../python/ov_bench/selftest.py), [tests/random_accuracy_core.cpp](../tests/random_accuracy_core.cpp) |
+| Native runtime memory diagnostic (`pred_memory`, optional build) | [src/memory.cpp](../src/memory.cpp), [tools/summarize_runtime_memory.py](../tools/summarize_runtime_memory.py) |
+| CPU plugin release experiments (experimental) | [tools/check_mlas_source_release.py](../tools/check_mlas_source_release.py) |
 | Random accuracy and tolerance search | [src/random_accuracy.cpp](../src/random_accuracy.cpp), [tools/random_reference_worker.py](../tools/random_reference_worker.py) |
 | Accuracy summaries | [tools/summarize_random_accuracy.py](../tools/summarize_random_accuracy.py), [tools/summarize_random_accuracy_versions.py](../tools/summarize_random_accuracy_versions.py) |
 | Prepared datasets | [tools/export_reference.py](../tools/export_reference.py) |
@@ -238,9 +256,10 @@ family-specific graph rewrites (e.g. the ViT SDPA BF16 rewrite).
 | Native C++ test items (single-process / core-scaling / multi-instance / summary) | [tools/ov_bench_single.sh](../tools/ov_bench_single.sh), [tools/ov_bench_corescaling.sh](../tools/ov_bench_corescaling.sh), [tools/ov_bench_multi.sh](../tools/ov_bench_multi.sh), [tools/ov_bench_summary.sh](../tools/ov_bench_summary.sh) |
 | Reference: Python IR benchmark worker (memory diagnostics) | [examples/tools/python_ir_benchmark.py](../examples/tools/python_ir_benchmark.py) |
 | Reference: shared dataset/manifest helpers | [examples/tools/benchmark_common.py](../examples/tools/benchmark_common.py) |
-| Reference: memory diagnostics | [examples/tools/check_precision_memory.py](../examples/tools/check_precision_memory.py) (Python IR) |
+| Reference: memory diagnostics | [examples/tools/check_precision_memory.py](../examples/tools/check_precision_memory.py) (Python IR, separate from native `pred_memory`) |
 | CPU plugin deployment with guard/rollback | [tools/deploy_cpu_plugin.py](../tools/deploy_cpu_plugin.py) |
 | Reference: real-model preprocessing validation | [examples/tests/validate_models.py](../examples/tests/validate_models.py) |
+| Tests | [tests/test_random_accuracy.py](../tests/test_random_accuracy.py), [test_random_accuracy_summary.py](../tests/test_random_accuracy_summary.py), [test_random_reference_worker.py](../tests/test_random_reference_worker.py), [test_torch_model.py](../tests/test_torch_model.py), [test_runtime_memory.py](../tests/test_runtime_memory.py), [test_mlas_source_release.py](../tests/test_mlas_source_release.py) |
 
 The files under [examples/](../examples/README.md) are reference implementations
 for the specific models originally benchmarked here (DinoV3 / YOLO-World /
@@ -392,8 +411,8 @@ model families.
 
 ```bash
 "$BIN" --mode random-accuracy --model dinov3-convnext-tiny-pretrain-lvd1689m \
-  --model-root /home/sgui/2026/models_ov \
-  --reference-root /home/sgui/2026/models --reference-python "$PYTHON" \
+  --model-root /path/to/models_ov \
+  --reference-root /path/to/models --reference-python "$PYTHON" \
   --precisions FP32,BF16,FP16 --iterations 100 --seed 43 \
   --threads 32 --cpu-pinning NO --perf-count NO \
   --output "$RUN/random"
@@ -542,7 +561,7 @@ Native image-model example:
 
 ```bash
 "$BIN" --mode performance --model dinov3-convnext-tiny-pretrain-lvd1689m \
-  --model-root /home/sgui/2026/models_ov --images /home/sgui/2026/test_images \
+  --model-root /path/to/models_ov --images /path/to/test_images \
   --precisions FP32,BF16,FP16 --threads 6 --warmup 1 --iterations 100 \
   --cpu-pinning NO --perf-count NO --output "$RUN/performance"
 ```
@@ -598,19 +617,39 @@ The bound, multi-instance image-model matrix is provided by
 [tools/ov_bench_multi.sh](../tools/ov_bench_multi.sh) (NUMA-group-bound or unbound
 waves with synchronized starts and hyper-threading sweeps). The original
 topology-specific 15-process / 6-physical-core-plus-HT Python reference runner
-is archived under `tmp/examples/tools/` for reproducibility only. Cross-process
-stability is compared through `ov_bench --mode compare-stability`, never a
-separate executable.
+is not part of the tracked repository; when present it is kept only as a
+git-ignored `tmp/` archive for local reproducibility. Cross-process stability is
+compared through `ov_bench --mode compare-stability`, never a separate
+executable.
 
 ### Native ONNX Runtime / PyTorch multi-instance baseline
 
-`tools/ov_bench_multi.sh` accepts `--runtime onnx|torch` to benchmark the
-original ONNX Runtime or PyTorch model as the performance comparison baseline
-for multi-instance waves. This baseline is used only by the multi-instance
-performance stage: `--runtime` requires `--mode multi` and is rejected by the
-single-process and core-scaling stages. It also requires raw `--model-file`
-targets (the `generic` suite), and runs the original FP32 model (omit
-`--precisions` or pass `--precisions FP32`).
+The Python backend can run the original ONNX Runtime or PyTorch model directly
+through `--runtime onnx|torch` instead of converting it to OpenVINO. At the
+engine level this requires one `--model-file`, `--mode performance`, and FP32
+(`--precisions` may be omitted or passed as `FP32`):
+
+```bash
+./ov_bench --backend python --model-file /path/to/new_model.onnx \
+  --runtime onnx --mode performance --precisions FP32 \
+  --threads 12 --warmup 3 --iterations 200 \
+  --output reports/baseline_onnx
+```
+
+`--runtime onnx` accepts a `.onnx` file; `--runtime torch` accepts the same
+TorchScript, pickled `nn.Module` or HuggingFace checkpoint inputs as PyTorch
+`--model-file` loading. Engine-level baseline runs write the normal
+`results.json` / `summary.tsv`, plus `runtime` / `framework` / `effective_config`
+fields and a `runtime_graph.json` marked `runtime_graph_available: false`.
+
+The root `ov_bench` selector chooses the Python backend automatically when
+`--runtime onnx|torch` is present; the C++ engine rejects these runtimes.
+
+For multi-instance performance waves, `tools/ov_bench_multi.sh` accepts
+`--runtime onnx|torch` as well. In the pipeline, `--runtime` requires
+`--mode multi`, raw `--model-file` targets (the `generic` suite), and FP32
+(`--precisions` omitted or `FP32`); the single-process and core-scaling stages
+reject it.
 
 All performance settings match the OpenVINO multi-instance run: `--threads`,
 `--instances`, `--warmup`, `--iterations`/`--duration`, `--batch`,
@@ -641,13 +680,83 @@ the same `multi_instance_summary.tsv`; their result trees are separated under
 `multi_instance/<suite>/<model>/bind_<n>/runtime_<runtime>/`. Case records
 carry `runtime` and a `framework` block (ORT/PyTorch version, provider and
 thread configuration), and `effective_config` records the requested affinity
-and thread settings. The root `ov_bench` selector automatically uses the Python
-backend when `--runtime onnx|torch` is present; the native C++ engine does not
-implement this baseline. ONNX Runtime and PyTorch are optional Python
+and thread settings. ONNX Runtime and PyTorch are optional Python
 dependencies (`scripts/install_env.sh --with-optional-python`).
 
-[Memory diagnostics](../examples/tools/check_precision_memory.py) measure the Python native
-runtime's RSS/PSS in fresh processes, not the C++ application's memory.
+## Native runtime memory and release diagnostics
+
+These tools are separate from the normal benchmark engines and are not invoked
+by the standard test pipeline.
+
+### `pred_memory` (optional native build)
+
+Configure with `-DOVBENCH_BUILD_MEMORY=ON` to build the `pred_memory`
+executable from [src/memory.cpp](../src/memory.cpp). It requires ONNX Runtime
+development headers (`onnxruntime_cxx_api.h`) and a discoverable ONNX Runtime
+library, and supports only registered `prediction` family models.
+
+```bash
+cmake -S "$CPP" -B "$RUN/build-memory" -DCMAKE_BUILD_TYPE=Release \
+  -DOpenVINO_DIR="$OPENVINO_CMAKE_DIR" -DOVBENCH_BUILD_MEMORY=ON
+cmake --build "$RUN/build-memory" --target pred_memory -j 4
+
+# Prepare 10 deterministic random input samples per prediction model:
+"$RUN/build-memory/pred_memory" --prepare /path/to/models "$RUN/memory_inputs"
+
+# Run one serialized backend/process into a new output directory:
+"$RUN/build-memory/pred_memory" /path/to/models "$RUN/memory_inputs/inputs.json" \
+  MODEL_ID ov FP32 6 10 "$RUN/memory_case"
+```
+
+`--prepare` writes `inputs.json` and per-model tensor files and refuses an
+existing output directory. The run form is
+`pred_memory MODEL_ROOT MANIFEST MODEL BACKEND PRECISION THREADS ITERATIONS
+OUTPUT`, where `BACKEND` is `ov|ort`, `PRECISION` is `FP32|BF16|FP16` (ORT is
+FP32 only), and `OUTPUT` must be a new directory. Each iteration runs one
+serialized inference and checks finite outputs with the expected numeric
+dtypes. It writes `result.json`, `stages.jsonl` (RSS/PSS/USS/private/allocator
+deltas per stage, including process baseline, compile, request, steady state
+and release), `runtime_graph.json` for OV runs and `loaded_maps.txt`; failures
+write `error.json`. For OV runs the source model is released immediately after
+compilation. Optional environment switches: `OVBENCH_VERIFY_STABILITY` (check
+same-input output MD5), `OVBENCH_THREE_BATCHES=1` (OV only, exactly 3
+iterations with batch 1/2/3 inputs), `OVBENCH_CPU_PLUGIN` and
+`OVBENCH_CPU_PLUGIN_CONFIG`.
+
+### Runtime allocation trace summary
+
+[tools/summarize_runtime_memory.py](../tools/summarize_runtime_memory.py)
+summarizes an opt-in serialized CPU plugin allocation trace
+(`OV_CPU_RUNTIME_MEMORY_STATS_PATH` instrumentation) without changing the
+benchmark path:
+
+```bash
+python tools/summarize_runtime_memory.py --trace /path/to/runtime.jsonl --calls 10
+```
+
+It validates the expected number of completed requests and writes
+`<trace>.summary.json`, `<trace>.by_stage.tsv`, `<trace>.intervals.tsv`,
+`<trace>.buffers.tsv` and `<trace>.top_nodes.tsv`. These are diagnostics:
+nested allocation rows are inclusive (sum only equal depth), observed
+addresses/sizes are not retained-ownership or peak-memory measurements, and
+there is no per-node RSS attribution.
+
+### CPU plugin release experiments
+
+[tools/check_mlas_source_release.py](../tools/check_mlas_source_release.py)
+runs the `pred_memory` binary in isolated native processes for the
+`mlas-source`, `fc-compile-artifacts` and `graph-disconnect` experiments. It
+runs baseline and release variants for fixed and dynamic (3-batch) shapes,
+requires same-precision output hashes and shapes to match, confirms expected
+release events, and writes `summary.json` with stage deltas. The tool sets the
+required experimental CPU plugin environment variables. These experiments are
+destructive diagnostic checks of specific low-precision executors, not a
+supported optimization or a general safety/accuracy proof.
+
+The reference Python-IR memory diagnostic
+[examples/tools/check_precision_memory.py](../examples/tools/check_precision_memory.py)
+measures the Python native runtime's RSS/PSS in fresh processes for the
+documented image models; it is separate from the native `pred_memory` path.
 
 ## Prepared references and diagnostic modes
 
@@ -672,4 +781,6 @@ For a complete real-model preprocessing/inference regression:
 
 This checks all seven image-model specifications and three precisions.
 Unit tests also cover random references, tolerance search, exact integer
-handling, variance, stability and default graph policies.
+handling, variance, stability, default graph policies, PyTorch model loading,
+native ONNX Runtime/PyTorch baselines, runtime memory trace summaries and the
+CPU plugin release experiment tool.

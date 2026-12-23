@@ -12,21 +12,20 @@ model** via `--model-file` (and `--input-shape` for dynamically-shaped IR):
 # 0) Install dependencies (once per machine):
 bash scripts/install_env.sh
 # 1) Build the native binary (once per OpenVINO SDK):
-bash /home/sgui/2026/ov_bench/scripts/build_cpp.sh \
-  --openvino-libs /path/to/libopenvino.so
-source /home/sgui/2026/ov_bench/build/ov_bench_runtime.env
+bash scripts/build_cpp.sh --openvino-so /path/to/libopenvino.so
+source build/ov_bench_runtime.env
 
-BINARY=/home/sgui/2026/ov_bench/build/ov_bench
+BINARY="$PWD/build/ov_bench"
 
 # 2) Registered-model full-items run:
-bash /home/sgui/2026/ov_bench/tools/ov_bench_all.sh \
+bash tools/ov_bench_all.sh \
   --binary "$BINARY" \
   --suites dinov3,yolo-world,unet \
   --mode multi --threads 12 --taskset-bind 0 \
   --instances 24,32,36,38 --warmup 3 --iterations 200 --batch 0,1,2
 
 # Arbitrary-model run (same items; pass the model files directly):
-bash /home/sgui/2026/ov_bench/tools/ov_bench_all.sh \
+bash tools/ov_bench_all.sh \
   --binary "$BINARY" \
   --model-file /path/to/model.onnx --suites generic \
   --input-shape <input_name>=N,C,H,W   # only if the model has dynamic shape
@@ -152,7 +151,7 @@ same `multi_instance_summary.tsv`. Single-process and core-scaling stages
 reject `--runtime onnx|torch`.
 
 ```bash
-bash /home/sgui/2026/ov_bench/tools/ov_bench_all.sh \
+bash tools/ov_bench_all.sh \
   --binary /path/to/ov_bench \
   --mode multi --threads 12 --taskset-bind 2 \
   --instances 24,32,36,38 --warmup 3 --iterations 200
@@ -182,7 +181,7 @@ thread count after doubling). Each worker JSON retains the effective OpenVINO
 properties; inspect those for the actual runtime configuration.
 
 ```bash
-bash /home/sgui/2026/ov_bench/tools/ov_bench_all.sh \
+bash tools/ov_bench_all.sh \
   --binary /path/to/ov_bench \
   --mode multi --taskset-bind 0 --threads 12 \
   --instances 24,32,36,38 --hyper-threading 2 \
@@ -191,6 +190,15 @@ bash /home/sgui/2026/ov_bench/tools/ov_bench_all.sh \
 
 The native C++ executable uses `--hyper-threading YES|NO` and an already
 calculated `--threads` count; only the pipeline performs the automatic doubling.
+
+Native ONNX Runtime / PyTorch performance baselines (`--runtime onnx|torch`) are
+implemented by the Python backend only. The pipeline requires `--mode multi`,
+raw `--model-file` targets (`--suites generic`), and FP32; the C++ binary is not
+used for these workers. See [docs/README.md](../docs/README.md#native-onnx-runtime--pytorch-multi-instance-baseline).
+
+Native runtime memory diagnostics (`pred_memory`, optional CMake target) and
+CPU plugin release experiments are separate from this pipeline; see
+[docs/README.md](../docs/README.md#native-runtime-memory-and-release-diagnostics).
 
 `--sync-start 0|1|2` controls the multi-instance warmup barrier and defaults to 0.
 By default workers receive no `--start-signal` and start timing independently
@@ -239,7 +247,7 @@ its requested `iterations` column is blank in duration mode. Aggregate FPS remai
 the sum of worker FPS, not throughput across the entire pipeline runtime.
 
 ```bash
-bash /home/sgui/2026/ov_bench/tools/ov_bench_all.sh \
+bash tools/ov_bench_all.sh \
   --binary /path/to/ov_bench \
   --mode multi --taskset-bind 0 --threads 12 --instances 32 \
   --duration 60 --warmup 3

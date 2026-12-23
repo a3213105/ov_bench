@@ -13,7 +13,8 @@ generic, model-agnostic entry points instead; see the root
 
 ```bash
 # single registered model file (IR/ONNX), any of the test items
-tools/ov_bench_all.sh   --binary "$BIN" --model dinov3-vits16-pretrain-lvd1689m --mode all ...
+tools/ov_bench_all.sh   --binary "$BIN" --suites dinov3 \
+                        --dinov3-models dinov3-vits16-pretrain-lvd1689m --mode all ...
 tools/ov_bench_all.sh   --binary "$BIN" --model-file /path/to/my_model.xml \
                         [--input-shape NAME=DIMS ...] --mode all ...
 
@@ -85,9 +86,9 @@ bash examples/scripts/register_yolo_world.sh \
     --binary build/ov_bench --mode all
 ```
 
-The legacy pred-suite registration example is archived out-of-tree under
-`tmp/examples/scripts/register_pred.sh` (the pred family is not part of the
-default image-model flow).
+The legacy pred-suite registration example is not tracked in this repository;
+when present it is kept only as a git-ignored `tmp/examples/scripts/register_pred.sh`
+(the pred family is not part of the default image-model flow).
 
 Scripts here that need the project use it relative to their own location; some
 older one-off scripts still carry frozen absolute paths and are kept as-is for
