@@ -111,7 +111,6 @@ class Options:
     rtol: dict = field(default_factory=dict)
     stability_dirs: list = field(default_factory=list)
     cpu_plugin: str = ""
-    prepared: bool = False
     sdpa_bf16: bool = True
     save_performance_outputs: bool = True
     resample_common_cosine_failures: bool = False
@@ -129,7 +128,7 @@ _HEADERS = (
     "  --input-dtype NAME=DTYPE         Override one native PyTorch input dtype; repeat per input\n"
     "  --samples 10 --seed 43          Generic random dataset size and seed\n"
     "  --images FILE_OR_DIR            Native JPEG/PNG preprocessing\n"
-    "  --manifest FILE --prepared-inputs  Raw input/FP32-reference dataset\n"
+    "  --manifest FILE                  Universal input/reference dataset (prepared tensors or images)\n"
     "  --mode performance|accuracy|random-accuracy|stability|all|preprocess|single\n"
     "  --batch 0|N[,0|N...]            Dynamic batch (0) or static batch N; default: 0\n"
     "  --dynamic-shape                 Keep the model's original dynamic input shape (no static reshape)\n"
@@ -140,13 +139,25 @@ _HEADERS = (
     "  --threads 6 --warmup 3 --iterations 200 --rounds 10\n"
     "  --duration SECONDS             Timed inference duration instead of --iterations (exclusive)\n"
     "  --step-timeout-seconds 300       Per-stage timeout in single mode\n"
-    "  --threshold 0.99               Cosine threshold; ViT FP16 SDPA BF16 rewrite\n"
-    "  --no-sdpa-bf16                 Disable the FP16 SDPA rewrite flag\n"
+    "  --threshold 0.99               Cosine threshold; ViT FP16 SDPA BF16 rewrite is ON by default\n"
+    "  --no-sdpa-bf16                 Disable rewrite for diagnostic comparison\n"
     "  --start-signal FILE            Wait after warmup for multi-process release\n"
-    "  --no-performance-output-files  Keep output checks without saving check_*.bin\n"
+    "  --no-performance-output-files  Keep output checks/hashes without saving check_*.bin\n"
     "  --cpu-pinning YES|NO           Override OpenVINO internal pinning\n"
-    "  --hyper-threading YES|NO       Override ENABLE_HYPER_THREADING\n"
+    "  --hyper-threading YES|NO       Override ENABLE_HYPER_THREADING; --threads is the explicit thread count\n"
     "  --perf-count YES|NO            Enable or disable OpenVINO profiling\n"
+    "Random accuracy (no image/reference dataset required):\n"
+    "  --iterations 200 --seed 43        Fresh shared random inputs; default seed 43\n"
+    "  --reference-root DIR             Native ONNX/PyTorch assets (default: sibling models/)\n"
+    "  --reference-config FILE          Per-model framework adapter configuration\n"
+    "  --reference-python EXECUTABLE    Python with ONNX Runtime/PyTorch dependencies\n"
+    "  --random-shapes FILE             Per-model named input shape overrides\n"
+    "  --resample-common-cosine-failures  Count inputs only if BF16 or FP16 passes all output cosine checks\n"
+    "    Requires both BF16 and FP16; rejected inputs and metrics are saved separately; retries are unlimited\n"
+    "  --atol FP32=1e-5,BF16=1e-3,FP16=1e-4\n"
+    "  --rtol FP32=1e-4,BF16=1e-2,FP16=1e-3\n"
+    "    Override by precision; omitted precisions keep defaults; options may repeat\n"
+    "    Defaults (atol/rtol): FP32 1e-5/1e-4, BF16 1e-3/1e-2, FP16 1e-4/1e-3\n"
 )
 
 
@@ -207,10 +218,6 @@ def parse(argv):
         if key == "--help":
             print(_HEADERS)
             return "help"
-        if key == "--prepared-inputs":
-            o.prepared = True
-            index += 1
-            continue
         if key == "--no-performance-output-files":
             o.save_performance_outputs = False
             index += 1
@@ -386,10 +393,10 @@ def parse(argv):
                      "checkpoint with config.json): " + o.model_file)
         elif not model_path_obj.is_file():
             fail("Model file not found: " + o.model_file)
-        if o.model_root or o.model != "all" or o.prepared or o.manifest or o.images:
-            fail("--model-file generates random inputs; do not specify model-root, model, images or manifest")
-        if o.mode not in ("performance", "accuracy", "stability", "all", "preprocess"):
-            fail("--model-file supports performance, accuracy, stability, all and preprocess")
+        if o.model_root or o.model != "all" or o.images:
+            fail("--model-file cannot be combined with --model-root, --model, or --images")
+        if o.mode not in ("performance", "accuracy", "stability", "all", "preprocess", "single"):
+            fail("--model-file supports performance, accuracy, stability, all, preprocess and single")
         o.model_file = absolute(o.model_file)
         o.model_root = str(Path(o.model_file).parent)
     elif o.input_shapes or o.random_samples != 10 or o.input_dtypes:
@@ -423,23 +430,23 @@ def parse(argv):
         fail("Unsupported mode: " + o.mode)
     if o.mode in ("all", "stability") and o.rounds < 2:
         fail("Stability requires at least two rounds")
-    if (o.prepared or o.mode == "single") and not o.manifest:
-        fail("Prepared inputs and accuracy require --manifest")
-    if o.mode == "single" and (not o.prepared or o.model == "all" or
+    if o.mode == "single" and not o.manifest:
+        fail("Single mode requires --manifest")
+    if o.mode == "single" and ((o.model == "all" and not o.model_file) or
                                len(_split(o.model)) != 1 or len(_split(o.precision)) != 1 or
                                o.step_timeout_seconds == 0):
-        fail("Single mode requires --prepared-inputs, one model, one precision, "
+        fail("Single mode requires --manifest, one model, one precision, "
              "and a positive --step-timeout-seconds")
-    if (not o.prepared and not o.model_file and not o.images and
+    if (not o.model_file and not o.images and not o.manifest and
             o.mode not in ("random-accuracy", "tolerance-search")):
-        fail("Native image input requires --images")
+        fail("Input requires --images, --manifest, or --model-file")
     precisions = _split(o.precision)
     if o.resample_common_cosine_failures and ("BF16" not in precisions or "FP16" not in precisions):
         fail("--resample-common-cosine-failures requires both BF16 and FP16")
     for precision in precisions:
         if precision not in ("FP32", "BF16", "FP16"):
             fail("Unsupported precision: " + precision)
-    if o.mode in ("random-accuracy", "tolerance-search") and (o.prepared or o.manifest or
+    if o.mode in ("random-accuracy", "tolerance-search") and (o.manifest or
                                                               o.images or o.start_signal):
         fail("Random accuracy generates fresh inputs; do not specify a dataset, images, or start signal")
     if o.mode not in ("random-accuracy", "tolerance-search") and (o.reference_root or
@@ -695,6 +702,29 @@ def _seed_generator(seed, model_id):
     return np.random.default_rng(digest)
 
 
+def _manifest_sample_has_input(sample):
+    return isinstance(sample, dict) and ("input" in sample or "inputs" in sample)
+
+
+def manifest_uses_prepared_inputs(manifest, specs):
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+        return False
+    models = manifest.get("models")
+    if not isinstance(models, list):
+        return False
+    wanted = {spec.id for spec in specs}
+    for entry in models:
+        if not isinstance(entry, dict) or entry.get("model") not in wanted:
+            continue
+        samples = entry.get("samples")
+        if not isinstance(samples, list):
+            continue
+        for sample in samples:
+            if _manifest_sample_has_input(sample):
+                return True
+    return False
+
+
 def samples_for(spec, model, o, manifest):
     entries = {}
     found = False
@@ -717,8 +747,13 @@ def samples_for(spec, model, o, manifest):
                 entries[image] = sample
         if not found:
             raise OVRuntimeError("Model missing from manifest: " + spec.id)
+    prepared_flags = {_manifest_sample_has_input(sample) for sample in entries.values()}
+    if len(prepared_flags) > 1:
+        raise OVRuntimeError(
+            "Manifest samples for %s must all provide input(s) or all omit them" % spec.id)
+    prepared = prepared_flags == {True}
     samples = []
-    if o.prepared:
+    if prepared:
         base = Path(o.manifest).parent
         for image, entry in entries.items():
             inputs = []
@@ -726,12 +761,18 @@ def samples_for(spec, model, o, manifest):
                 for descriptor in entry["inputs"]:
                     inputs.append((descriptor["name"], tensor_io.load_tensor(descriptor, base)))
             else:
-                inputs.append(("", tensor_io.load_tensor(entry["input"], base)))
+                input_name = ""
+                if len(model.inputs) == 1:
+                    input_name = model.inputs[0].get_any_name()
+                inputs.append((input_name, tensor_io.load_tensor(entry["input"], base)))
             samples.append(Sample(image, inputs, entry.get("outputs", [])))
             if o.mode == "single":
                 break
     else:
         if spec.family in ("prediction", "generic"):
+            if o.manifest:
+                raise OVRuntimeError(
+                    "Manifest samples for %s require input or inputs" % spec.id)
             generator = _seed_generator(o.seed, spec.id)
             count = o.random_samples
             input_shapes = o.input_shapes
@@ -743,6 +784,9 @@ def samples_for(spec, model, o, manifest):
                 inputs = random_inputs(spec, model, generator, input_shapes)
                 samples.append(Sample(name, inputs, []))
         else:
+            if not o.images:
+                raise OVRuntimeError(
+                    "Manifest references image inputs for %s; specify --images" % spec.id)
             for path in image_files(o.images):
                 name = Path(path).name
                 if o.manifest and name not in entries:
@@ -858,8 +902,8 @@ def run(o):
     if o.mode in ("random-accuracy", "tolerance-search"):
         return _run_random_accuracy(o, specs)
 
-    if o.mode == "single" and (len(specs) != 1 or len(_split(o.precision)) != 1 or not o.prepared):
-        fail("Single mode requires one model, one precision, and prepared inputs")
+    if o.mode == "single" and (len(specs) != 1 or len(_split(o.precision)) != 1):
+        fail("Single mode requires one model, one precision, and a manifest")
 
     if o.start_signal and (o.mode != "performance" or len(specs) != 1 or
                            len(_split(o.precision)) != 1 or
@@ -882,7 +926,8 @@ def run(o):
         "duration_seconds": o.duration_seconds,
         "rounds": o.rounds, "threshold": o.threshold,
         "step_timeout_seconds": o.step_timeout_seconds,
-        "prepared_inputs": o.prepared, "sdpa_bf16": o.sdpa_bf16,
+        "prepared_inputs": manifest_uses_prepared_inputs(manifest, specs),
+        "sdpa_bf16": o.sdpa_bf16,
         "model_root": absolute(o.model_root),
         "images": o.images, "manifest": o.manifest,
         "manifest_md5": md5_file(o.manifest) if o.manifest else "",

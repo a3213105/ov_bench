@@ -95,21 +95,23 @@ class _ReferenceWorker:
         self._process.stdin.flush()
 
     def _read_available(self):
-        while True:
-            remaining = max(0, int((self._deadline - time.monotonic()) * 1000))
-            if remaining <= 0:
-                raise OVRuntimeError("Reference worker timed out; see reference_worker.log")
-            ready, _ready, _err = select.select([self._process.stdout], [], [],
-                                                min(remaining, 1000) / 1000.0)
-            if not ready:
-                continue
-            chunk = os.read(self._process.stdout.fileno(), 4096)
-            if not chunk:
-                raise OVRuntimeError("Reference worker exited without a response; "
-                                     "see reference_worker.log")
-            self._buffer += chunk
-            if len(self._buffer) > 16 * 1024 * 1024:
-                raise OVRuntimeError("Reference worker response exceeds 16 MiB")
+        # Read at most one available chunk and return so receive() can check
+        # for a complete newline-delimited response. Looping here would block
+        # forever after the first response (e.g. the READY handshake).
+        remaining = max(0, int((self._deadline - time.monotonic()) * 1000))
+        if remaining <= 0:
+            raise OVRuntimeError("Reference worker timed out; see reference_worker.log")
+        ready, _ready, _err = select.select([self._process.stdout], [], [],
+                                            min(remaining, 1000) / 1000.0)
+        if not ready:
+            return
+        chunk = os.read(self._process.stdout.fileno(), 4096)
+        if not chunk:
+            raise OVRuntimeError("Reference worker exited without a response; "
+                                 "see reference_worker.log")
+        self._buffer += chunk
+        if len(self._buffer) > 16 * 1024 * 1024:
+            raise OVRuntimeError("Reference worker response exceeds 16 MiB")
 
     def send(self, message):
         try:
@@ -262,8 +264,8 @@ def run_random_accuracy(specs, o):
               "pass_criterion": "Every output must pass tolerance and cosine checks"}
     if o.resample_common_cosine_failures:
         report["sampling"] = {"enabled": True, "models": {}, "criterion":
-                              "Accept if all outputs pass cosine checks in BF16 OR FP16",
-                              "selection_bias": "Conditional random sample",
+                              "Accept if all outputs pass cosine checks in BF16 OR all outputs pass cosine checks in FP16",
+                              "selection_bias": "Conditional random sample; not an unfiltered accuracy result",
                               "max_attempts": None}
     _write_report(o.output, report)
     if o.tolerance_search:
@@ -271,6 +273,8 @@ def run_random_accuracy(specs, o):
     try:
         configs = read_json(o.reference_config) if o.reference_config else {}
         shape_configs = read_json(o.shapes) if o.shapes else {}
+        if not isinstance(configs, dict) or not isinstance(shape_configs, dict):
+            fail("Reference config and random shapes must be objects keyed by model ID")
         for spec in specs:
             _run_single_model(spec, o, report, configs, shape_configs)
         all_passed = all(case["status"] == "PASS" for case in report["cases"])

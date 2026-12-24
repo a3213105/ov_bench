@@ -40,13 +40,23 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=False)
+    manifest_data = json.loads(args.manifest.read_text())
+    raw_models = manifest_data.get("models", [])
+    if isinstance(raw_models, dict):
+        manifest_models = list(raw_models)
+    else:
+        manifest_models = [entry["model"] for entry in raw_models]
+    if not manifest_models:
+        raise RuntimeError("Manifest contains no models")
+    expected_cases = len(manifest_models) * 3
     dino = load_module("cpp_validation_dino", ROOT / "dinov3/dinov3_benchmark.py")
     yolo = load_module("cpp_validation_yolo", ROOT / "yolo-world/yolo_world_benchmark.py")
     images = sorted(p for p in (ROOT / "test_images").iterdir() if p.suffix.lower() in {".jpg", ".jpeg", ".png"})
     common = SimpleNamespace(random_input=False, input_images=images, batch_size=1, input_size=224)
     command = [str(args.binary.resolve()), "--model-root", str(ROOT / "models_ov")]
     subprocess.run(command + [
-        "--mode", "preprocess", "--images", str(ROOT / "test_images"),
+        "--mode", "preprocess", "--model", ",".join(model for model, _ in MODELS),
+        "--images", str(ROOT / "test_images"),
         "--output", str(args.output / "preprocess"),
     ], check=True)
     preprocessing = []
@@ -72,18 +82,20 @@ def main():
                 raise RuntimeError(f"Native/Python preprocessing differs: {row}")
     (args.output / "preprocessing.json").write_text(json.dumps(preprocessing, indent=2))
     subprocess.run(command + [
-        "--mode", "all", "--manifest", str(args.manifest.resolve()), "--prepared-inputs",
+        "--mode", "all", "--model", ",".join(manifest_models),
+        "--manifest", str(args.manifest.resolve()),
         "--warmup", "1", "--iterations", "2", "--rounds", "3",
         "--threshold", "0.99", "--output", str(args.output / "all"),
     ], check=True)
     results = json.loads((args.output / "all/results.json").read_text())
-    if results["status"] != "PASS" or len(results["cases"]) != 21:
-        raise RuntimeError("Not all 21 cases passed")
+    if results["status"] != "PASS" or len(results["cases"]) != expected_cases:
+        raise RuntimeError(f"Not all {expected_cases} cases passed")
     files_checked = 0
     for case in results["cases"]:
         samples = case["image_count"]
-        if case["performance"]["samples"] != 2 * samples:
-            raise RuntimeError(f"Not per-image timing: {case['model']}")
+        if (case["performance"]["samples"] != 2 or
+                case["performance"]["requested_iterations"] != 2):
+            raise RuntimeError(f"Unexpected timed inference count: {case['model']}")
         if case["accuracy"]["passed_images"] != samples:
             raise RuntimeError(f"Accuracy failed: {case['model']}")
         if not case["stability"]["md5_consistent"] or not case["stability"]["all_outputs_finite"]:
@@ -99,10 +111,11 @@ def main():
             files_checked += 1
     (args.output / "validation.json").write_text(json.dumps({
         "status": "PASS", "preprocessed_inputs": len(preprocessing),
-        "all_native_inputs_bit_exact": True, "cases": 21,
+        "all_native_inputs_bit_exact": True, "cases": expected_cases,
+        "models": manifest_models,
         "stability_files_rehashed": files_checked,
     }, indent=2) + "\n")
-    print(f"PASS: {len(preprocessing)} bit-exact inputs, 21 real-model cases, {files_checked} rehashed files")
+    print(f"PASS: {len(preprocessing)} bit-exact inputs, {expected_cases} real-model cases, {files_checked} rehashed files")
 
 
 if __name__ == "__main__":

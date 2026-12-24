@@ -108,7 +108,7 @@ def find_model(model_id):
     for spec in model_specs():
         if spec.id == model_id:
             return spec
-    raise OVRuntimeError("Unsupported model: " + model_id)
+    fail("Unsupported model: " + model_id)
 
 
 def model_path(spec, root):

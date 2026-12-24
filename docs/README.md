@@ -153,7 +153,7 @@ differences between the backends:
   both the bitstream and the transform level, so bit-exact unification would
   require reimplementing one engine's full RNG stack inside the other
   (fragile, maintenance-sensitive); the supported way to obtain identical
-  inputs across engines is the prepared-inputs/`--manifest` path, which the
+  inputs across engines is the unified `--manifest` dataset path, which the
   accuracy and single-item suites use. Reproducibility holds per backend for
   a fixed `--seed`; for cross-engine `random-accuracy` comparisons, compare
   against recorded input hashes, not assumed stream positions.
@@ -233,10 +233,10 @@ compare-stability`). Sub-budget flags apply to both: `--precisions` subset,
 `--iterations N` or `--duration SECONDS`, `--batch`, `--dynamic-shape`,
 `--perf-count`; the pipeline also accepts `--stability-rounds N`.
 
-Notes: native random inputs are not business-correct data — `--manifest` +
-`--prepared-inputs` (see [Prepared references](#prepared-references-and-diagnostic-modes))
-is the path for real inputs/references. Generic loading does not apply
-family-specific graph rewrites (e.g. the ViT SDPA BF16 rewrite).
+Notes: native random inputs are not business-correct data — `--manifest`
+(see [Prepared references](#prepared-references-and-diagnostic-modes)) is the
+path for real inputs/references. Generic loading does not apply family-specific
+graph rewrites (e.g. the ViT SDPA BF16 rewrite).
 
 ## Active files
 
@@ -418,8 +418,10 @@ not an independent framework reference. Integer/boolean outputs require exact
 agreement. Stability reuses identical random inputs across rounds and checks
 output MD5. Generic loading does not apply family-specific graph rewrites.
 
-Do not combine `--model-file` with `--model-root`, `--model`, images or prepared
-manifests. Generic random testing does not infer business input semantics:
+Do not combine `--model-file` with `--model-root`, `--model` or images. A
+`--manifest` file may be supplied alongside `--model-file` to provide prepared
+input tensors and/or reference outputs (the manifest model key must match the
+model file stem). Generic random testing does not infer business input semantics:
 index bounds, token ranges, shape-tensor contents and relationships between
 inputs may require real prepared inputs or a model-specific adapter. Random
 numeric tests are not business-accuracy certification. This direct-file entry
@@ -585,8 +587,10 @@ Native image-model example:
   --cpu-pinning NO --perf-count NO --output "$RUN/performance"
 ```
 
-Prepared inputs use `--prepared-inputs --manifest FILE` instead of `--images`.
-Performance measures each input batch individually, excludes preprocessing,
+`--manifest FILE` is the single universal dataset option: if its samples contain
+`input`/`inputs` tensor descriptors, those prepared tensors are used directly
+(no `--images` needed); if it only supplies reference `outputs`, `--images`
+supplies the image inputs. Performance measures each input batch individually, excludes preprocessing,
 binding, compilation, warmup, cooldown and disk output, and records raw latencies.
 Warmup and performance iterations count individual inference calls, not dataset
 rounds. Each call consumes the next input, wrapping to the first at the end of the
@@ -616,7 +620,7 @@ For stability, run the native mode and compare saved hashes across processes:
 ```bash
 for process in a b; do
   "$BIN" --mode stability --model-root /path/to/prepared \
-    --manifest /path/to/manifest.json --prepared-inputs --model MODEL_ID \
+    --manifest /path/to/manifest.json --model MODEL_ID \
     --precisions FP32,BF16,FP16 --rounds 10 --threads 6 \
     --cpu-pinning NO --perf-count NO --output "$RUN/stability_$process"
 done
@@ -781,10 +785,13 @@ documented image models; it is separate from the native `pred_memory` path.
 ## Prepared references and diagnostic modes
 
 [export_reference.py](../tools/export_reference.py) exports image-model
-input/reference tensors. Pass the resulting manifest explicitly. `--mode accuracy`
-retains dataset-level aggregate cosine behavior
-for existing prepared references; it is not the per-output joint tolerance
-criterion of `random-accuracy`.
+input/reference tensors. Pass the resulting manifest explicitly. The same
+`--manifest` option is used for prepared input tensors (samples with `input` or
+`inputs`) and image reference datasets (samples with only `outputs`, paired with
+`--images`); the engine detects the input source per manifest model. `--mode
+accuracy` retains dataset-level aggregate cosine behavior for existing prepared
+references; it is not the per-output joint tolerance criterion of
+`random-accuracy`.
 
 `--mode all` runs performance, prepared accuracy and stability. `preprocess`
 exports native image preprocessing tensors. `single` executes one prepared

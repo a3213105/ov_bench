@@ -100,7 +100,10 @@ def make_filter_rows(input_size, output_size, filter_fn, filter_support):
             raise OVRuntimeError("Image resize generated an empty filter")
         weights = weights / total
         scaled = weights * _K_COEFFICIENT_SCALE
-        rounded = np.where(scaled < 0.0, scaled - 0.5, scaled + 0.5).round(0)
+        # Native ``static_cast<int32_t>(scaled < 0 ? scaled - 0.5 : scaled + 0.5)``
+        # truncates toward zero after the +/-0.5 shift; use trunc (not round) to
+        # keep resize coefficients bit-identical to the C++ engine and Pillow.
+        rounded = np.trunc(np.where(scaled < 0.0, scaled - 0.5, scaled + 0.5))
         rows[output, first:last] = rounded.astype(np.float64)
     return rows.astype(np.int64)
 

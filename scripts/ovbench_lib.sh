@@ -59,17 +59,21 @@ set_model_args() {
 }
 
 # Populate INPUT_CMD_ARGS with the per-suite input-source arguments. Generic models
-# always rely on the natively generated random tensors and therefore add nothing
-# here (no --images, no manifests).
+# use random inputs unless a manifest supplies prepared tensors; image suites use
+# --images and optionally add a reference manifest.
 set_input_args() {
 	local suite="$1"
 	INPUT_CMD_ARGS=()
 	case "$suite" in
-		generic) : ;;
+		generic)
+			if [[ -n "$MANIFEST" ]]; then
+				INPUT_CMD_ARGS+=(--manifest "$MANIFEST")
+			fi
+			;;
 		dinov3|yolo-world|unet)
 			INPUT_CMD_ARGS=(--images "$IMAGES_DIR")
-			if [[ ( "$suite" == "dinov3" || "$suite" == "yolo-world" ) && -n "$IMAGE_MANIFEST" ]]; then
-				INPUT_CMD_ARGS+=(--manifest "$IMAGE_MANIFEST")
+			if [[ -n "$MANIFEST" ]]; then
+				INPUT_CMD_ARGS+=(--manifest "$MANIFEST")
 			fi
 			;;
 		*) echo "Unknown suite: $suite" >&2; return 2 ;;

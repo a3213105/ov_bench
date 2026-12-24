@@ -393,7 +393,7 @@ def compare_outputs(expected, actual, threshold=0.99, atol=1e-5, rtol=1e-4):
 
     moments = RunningVariance()
     moments.add(error)
-    dot = float(np.dot(np.where(finite_mask, r64, 0.0), np.where(finite_mask, o64, 0.0)))
+    dot = float(np.sum(np.where(finite_mask, r64 * o64, 0.0)))
     xnorm = float(np.sum(np.where(finite_mask, r64 * r64, 0.0)))
     ynorm = float(np.sum(np.where(finite_mask, o64 * o64, 0.0)))
     squared = float(np.sum(np.where(finite_mask, error * error, 0.0)))

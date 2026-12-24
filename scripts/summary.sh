@@ -48,8 +48,16 @@ append_unified_summary() {
 				batch_dir = field("batch_directory")
 				if (batch_dir == "" && field("batch") != "")
 					batch_dir = field("batch") == 0 ? "batch_dynamic" : "batch_" field("batch")
-				result_dir = parent(source_summary) "/" (batch_dir == "" ? "" : batch_dir "/") \
-					model_dir "/" field("precision")
+				plain_result = parent(source_summary) "/" model_dir "/" field("precision")
+				if (batch_dir != "") {
+					batch_result = parent(source_summary) "/" batch_dir "/" model_dir "/" field("precision")
+					if (system("test -d \"" batch_result "\"") == 0)
+						result_dir = batch_result
+					else
+						result_dir = plain_result
+				} else {
+					result_dir = plain_result
+				}
 			} else {
 				suite = field("suite")
 				instances = field("instances")

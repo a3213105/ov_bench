@@ -197,7 +197,7 @@ namespace
         std::map<std::string, double> atol, rtol;
         std::vector<fs::path> stability_dirs;
         std::string cpu_plugin;
-        bool prepared = false, sdpa_bf16 = true;
+        bool sdpa_bf16 = true;
         bool save_performance_outputs = true;
         bool resample_common_cosine_failures = false;
         std::optional<bool> cpu_pinning;
@@ -271,7 +271,7 @@ namespace
                              "  --input-shape NAME=DIM[,DIM...]  Override one input shape; repeat per input\n"
                              "  --samples 10 --seed 43          Generic random dataset size and seed\n"
                              "  --images FILE_OR_DIR            Native JPEG/PNG preprocessing\n"
-                             "  --manifest FILE --prepared-inputs  Raw input/FP32-reference dataset\n"
+                             "  --manifest FILE                 Universal input/reference dataset (prepared tensors or images)\n"
                              "  --mode performance|accuracy|random-accuracy|stability|all|preprocess|single\n"
                              "  --batch 0|N[,0|N...]       Dynamic batch (0) or static batch N; default: 0\n"
                              "  --dynamic-shape            Keep the model's original dynamic input shape (no static reshape)\n"
@@ -306,11 +306,6 @@ namespace
                              "    Override by precision; omitted precisions keep defaults; options may repeat\n"
                              "    Defaults (atol/rtol): FP32 1e-5/1e-4, BF16 1e-3/1e-2, FP16 1e-4/1e-3\n";
                 std::exit(0);
-            }
-            if (key == "--prepared-inputs")
-            {
-                o.prepared = true;
-                continue;
             }
             if (key == "--no-performance-output-files")
             {
@@ -498,12 +493,11 @@ namespace
         {
             if (!fs::is_regular_file(o.model_file))
                 throw ovbench::OVBError("Model file not found: " + o.model_file.string());
-            if (!o.model_root.empty() || o.model != "all" || o.prepared ||
-                !o.manifest.empty() || !o.images.empty())
-                throw ovbench::OVBError("--model-file generates random inputs; do not specify model-root, model, images or manifest");
+            if (!o.model_root.empty() || o.model != "all" || !o.images.empty())
+                throw ovbench::OVBError("--model-file cannot be combined with --model-root, --model, or --images");
             if (o.mode != "performance" && o.mode != "accuracy" && o.mode != "stability" &&
-                o.mode != "all" && o.mode != "preprocess")
-                throw ovbench::OVBError("--model-file supports performance, accuracy, stability, all and preprocess");
+                o.mode != "all" && o.mode != "preprocess" && o.mode != "single")
+                throw ovbench::OVBError("--model-file supports performance, accuracy, stability, all, preprocess and single");
             o.model_file = fs::absolute(o.model_file);
             o.model_root = o.model_file.parent_path();
         }
@@ -522,15 +516,15 @@ namespace
             throw ovbench::OVBError("Unsupported mode: " + o.mode);
         if ((o.mode == "all" || o.mode == "stability") && o.rounds < 2)
             throw ovbench::OVBError("Stability requires at least two rounds");
-        if ((o.prepared || o.mode == "single") && o.manifest.empty())
-            throw ovbench::OVBError("Prepared inputs and accuracy require --manifest");
+        if (o.mode == "single" && o.manifest.empty())
+            throw ovbench::OVBError("Single mode requires --manifest");
         if (o.mode == "single" &&
-            (!o.prepared || o.model == "all" || split(o.model).size() != 1 ||
+            ((o.model == "all" && o.model_file.empty()) || split(o.model).size() != 1 ||
              split(o.precision).size() != 1 || o.step_timeout_seconds == 0))
             throw ovbench::OVBError(
-                "Single mode requires --prepared-inputs, one model, one precision, and a positive --step-timeout-seconds");
-        if (!o.prepared && o.model_file.empty() && o.images.empty() && o.mode != "random-accuracy" && o.mode != "tolerance-search")
-            throw ovbench::OVBError("Native image input requires --images");
+                "Single mode requires --manifest, one model, one precision, and a positive --step-timeout-seconds");
+        if (o.model_file.empty() && o.images.empty() && o.manifest.empty() && o.mode != "random-accuracy" && o.mode != "tolerance-search")
+            throw ovbench::OVBError("Input requires --images, --manifest, or --model-file");
         const auto precisions = split(o.precision);
         if (o.resample_common_cosine_failures &&
             (std::find(precisions.begin(), precisions.end(), "BF16") == precisions.end() ||
@@ -540,7 +534,7 @@ namespace
             if (precision != "FP32" && precision != "BF16" && precision != "FP16")
                 throw ovbench::OVBError("Unsupported precision: " + precision);
         if ((o.mode == "random-accuracy" || o.mode == "tolerance-search") &&
-            (o.prepared || !o.manifest.empty() || !o.images.empty() || !o.start_signal.empty()))
+            (!o.manifest.empty() || !o.images.empty() || !o.start_signal.empty()))
             throw ovbench::OVBError("Random accuracy generates fresh inputs; do not specify a dataset, images, or start signal");
         if (o.mode != "random-accuracy" && o.mode != "tolerance-search" &&
             (!o.reference_root.empty() || !o.reference_config.empty() || !o.random_shapes.empty() ||
@@ -553,7 +547,17 @@ namespace
 
     void write_json(const fs::path &path, const json &value)
     {
+        if (path.has_parent_path())
+        {
+            std::error_code ec;
+            fs::create_directories(path.parent_path(), ec);
+            if (ec)
+                throw ovbench::OVBError("Cannot create JSON output directory: " +
+                                        path.parent_path().string() + ": " + ec.message());
+        }
         std::ofstream output(path);
+        if (!output)
+            throw ovbench::OVBError("Cannot write JSON: " + path.string());
         output.exceptions(std::ios::badbit | std::ios::failbit);
         output << value.dump(2) << '\n';
     }
@@ -800,6 +804,33 @@ namespace
         }
     }
 
+    bool manifest_sample_has_input(const json &sample)
+    {
+        return sample.is_object() && (sample.contains("input") || sample.contains("inputs"));
+    }
+
+    bool manifest_uses_prepared_inputs(const json &manifest, const std::vector<ovbench::ModelSpec> &specs)
+    {
+        if (!manifest.is_object() || manifest.value("schema_version", 0) != 1 ||
+            !manifest.contains("models") || !manifest.at("models").is_array())
+            return false;
+        std::set<std::string> wanted;
+        for (const auto &spec : specs)
+            wanted.insert(spec.id);
+        for (const auto &entry : manifest.at("models"))
+        {
+            if (!entry.is_object() || !entry.contains("model") || !entry.at("model").is_string() ||
+                !wanted.count(entry.at("model").get<std::string>()))
+                continue;
+            if (!entry.contains("samples") || !entry.at("samples").is_array())
+                continue;
+            for (const auto &sample : entry.at("samples"))
+                if (manifest_sample_has_input(sample))
+                    return true;
+        }
+        return false;
+    }
+
     std::vector<Sample> samples_for(const ovbench::ModelSpec &spec, const ov::Model &model,
                                     const Options &o, const json &manifest)
     {
@@ -827,8 +858,15 @@ namespace
             if (!found)
                 throw std::runtime_error("Model missing from manifest: " + spec.id);
         }
+        std::set<bool> prepared_flags;
+        for (const auto &entry : entries)
+            prepared_flags.insert(manifest_sample_has_input(entry.second));
+        if (prepared_flags.size() > 1)
+            throw std::runtime_error("Manifest samples for " + spec.id +
+                                     " must all provide input(s) or all omit them");
+        const bool prepared = prepared_flags.count(true) != 0;
         std::vector<Sample> samples;
-        if (o.prepared)
+        if (prepared)
         {
             for (const auto &[image, entry] : entries)
             {
@@ -841,42 +879,48 @@ namespace
                 }
                 else
                 {
-                    inputs.emplace_back("", ovbench::load_tensor(entry.at("input"), o.manifest.parent_path()));
+                    std::string input_name;
+                    if (model.inputs().size() == 1)
+                        input_name = model.input().get_any_name();
+                    inputs.emplace_back(std::move(input_name),
+                                        ovbench::load_tensor(entry.at("input"), o.manifest.parent_path()));
                 }
                 samples.push_back({image, std::move(inputs), entry.value("outputs", json::array())});
                 if (o.mode == "single")
                     break;
             }
         }
+        else if (spec.family == "prediction" || spec.family == "generic")
+        {
+            if (!o.manifest.empty())
+                throw std::runtime_error("Manifest samples for " + spec.id + " require input or inputs");
+            std::vector<uint32_t> seed_words{
+                static_cast<uint32_t>(o.seed), static_cast<uint32_t>(o.seed >> 32)};
+            for (const unsigned char character : spec.id)
+                seed_words.push_back(character);
+            std::seed_seq seed(seed_words.begin(), seed_words.end());
+            std::mt19937_64 generator(seed);
+            const auto sample_count = o.random_samples;
+            for (size_t sample = 0; sample < sample_count; ++sample)
+            {
+                std::ostringstream name;
+                name << "synthetic_" << std::setfill('0') << std::setw(2) << sample;
+                samples.push_back({name.str(), ovbench::random_inputs(spec, model, generator, o.input_shapes), json::array()});
+            }
+        }
         else
         {
-            if (spec.family == "prediction" || spec.family == "generic")
+            if (o.images.empty())
+                throw std::runtime_error("Manifest references image inputs for " + spec.id +
+                                         "; specify --images");
+            for (const auto &image : image_files(o.images))
             {
-                std::vector<uint32_t> seed_words{
-                    static_cast<uint32_t>(o.seed), static_cast<uint32_t>(o.seed >> 32)};
-                for (const unsigned char character : spec.id)
-                    seed_words.push_back(character);
-                std::seed_seq seed(seed_words.begin(), seed_words.end());
-                std::mt19937_64 generator(seed);
-                const auto sample_count = o.random_samples;
-                for (size_t sample = 0; sample < sample_count; ++sample)
-                {
-                    std::ostringstream name;
-                    name << "synthetic_" << std::setfill('0') << std::setw(2) << sample;
-                    samples.push_back({name.str(), ovbench::random_inputs(spec, model, generator, o.input_shapes), json::array()});
-                }
-            }
-            else
-            {
-                for (const auto &image : image_files(o.images))
-                {
-                    const auto name = image.filename().string();
-                    if (!o.manifest.empty() && !entries.count(name))
-                        throw std::runtime_error("Missing image reference: " + name);
-                    samples.push_back({name,
-                                       {{"", ovbench::preprocess_image(image, spec.family, spec.input_size, spec.preprocess_scale)}},
-                                       entries.count(name) ? entries.at(name).value("outputs", json::array()) : json::array()});
-                }
+                const auto name = image.filename().string();
+                if (!o.manifest.empty() && !entries.count(name))
+                    throw std::runtime_error("Missing image reference: " + name);
+                samples.push_back({name,
+                                   {{"", ovbench::preprocess_image(image, spec.family, spec.input_size, spec.preprocess_scale)}},
+                                   entries.count(name) ? entries.at(name).value("outputs", json::array()) : json::array()});
             }
         }
         if (samples.empty())
@@ -1038,8 +1082,8 @@ namespace
             return ovbench::run_random_accuracy(specs, random);
         }
         if (o.mode == "single" &&
-            (specs.size() != 1 || split(o.precision).size() != 1 || !o.prepared))
-            throw ovbench::OVBError("Single mode requires one model, one precision, and prepared inputs");
+            (specs.size() != 1 || split(o.precision).size() != 1))
+            throw ovbench::OVBError("Single mode requires one model, one precision, and a manifest");
         if (o.mode == "single")
         {
             struct sigaction action{};
@@ -1071,7 +1115,7 @@ namespace
             {"rounds", o.rounds},
             {"threshold", o.threshold},
             {"step_timeout_seconds", o.step_timeout_seconds},
-            {"prepared_inputs", o.prepared},
+            {"prepared_inputs", manifest_uses_prepared_inputs(manifest, specs)},
             {"sdpa_bf16", o.sdpa_bf16},
             {"dynamic_shape", o.dynamic_shape},
             {"model_root", fs::absolute(o.model_root).string()},

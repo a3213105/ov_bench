@@ -434,8 +434,8 @@ class RandomAccuracyTests(unittest.TestCase):
         self.assertEqual(payload["status"], "ERROR")
         self.assertIn("Cannot start reference worker", payload["error"])
 
-    def test_existing_accuracy_mode_still_requires_manifest(self):
-        result, _, _ = self.run_native("--mode", "accuracy", "--prepared-inputs")
+    def test_single_mode_requires_manifest(self):
+        result, _, _ = self.run_native("--mode", "single")
         self.assertEqual(result.returncode, 2)
         self.assertIn("--manifest", result.stderr)
 

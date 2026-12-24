@@ -2,7 +2,7 @@
 BINARY="${BINARY:-}"
 IR_ROOT="${IR_ROOT:-$PROJECT_ROOT/models_ov}"
 IMAGES_DIR="${IMAGES_DIR:-$PROJECT_ROOT/test_images}"
-IMAGE_MANIFEST="${IMAGE_MANIFEST:-}"
+MANIFEST="${MANIFEST:-}"
 DINO_MODELS="${DINO_MODELS:-dinov3-convnext-tiny-pretrain-lvd1689m,dinov3-vits16-pretrain-lvd1689m,dinov3-vits16plus-pretrain-lvd1689m}"
 YOLO_MODELS="${YOLO_MODELS:-v2.1:640,v2.1:1280,v2:640,v2:1280}"
 UNET_MODELS="${UNET_MODELS:-unet_carvana_scale0.5_epoch2,unet_carvana_scale1.0_epoch2}"
@@ -70,7 +70,7 @@ Usage: <ov_bench test entrypoint> --binary FILE [options]
 	--perf-count YES|NO           OV profiling (default: NO)
 	--ir-root DIR                 DINO/YOLO/UNet IR root (default: ../models_ov)
 	--images-dir FILE_OR_DIR      Input images (default: ../test_images)
-	--image-manifest FILE         Optional independent image reference
+	--manifest FILE               Universal input/reference dataset (prepared tensors or image references)
 	--dinov3-models CSV           DINO model selection
 	--yolo-world-models CSV       YOLO model selection
 	--unet-models CSV             UNet model selection
@@ -103,7 +103,7 @@ while (($#)); do
 		--run-dir) RUN_DIR="$2" ;;
 		--ir-root) IR_ROOT="$2" ;;
 		--images-dir) IMAGES_DIR="$2" ;;
-		--image-manifest) IMAGE_MANIFEST="$2" ;;
+		--manifest) MANIFEST="$2" ;;
 		--suites) SUITES="$2"; SUITES_EXPLICIT=1 ;;
 		--model-file) MODEL_FILES_CSV="${MODEL_FILES_CSV:+$MODEL_FILES_CSV,}$2" ;;
 		--runtime) RUNTIME="$2" ;;
@@ -159,14 +159,12 @@ if [[ ${#MODEL_FILES[@]} -gt 0 ]]; then
 		SUITES="${SUITES:+$SUITES,}generic"
 	fi
 else
-	_out=""
-	IFS=',' read -r -a _suites_arr <<< "$(echo "$SUITES" | tr -d ' ')"
-	for _s in "${_suites_arr[@]}"; do
-		[[ "$_s" == "generic" || -z "$_s" ]] && continue
-		[[ -n "$_out" ]] && _out+=","
-		_out="${_out}${_s}"
-	done
-	SUITES="${_out:-dinov3,yolo-world,unet}"
+	# Preserve an explicit --suites value exactly so validation can reject
+	# empty or generic-only selections without a model file. Only apply the
+	# default suite list when --suites was not given at all.
+	if [[ "$SUITES_EXPLICIT" -eq 0 ]]; then
+		SUITES="dinov3,yolo-world,unet"
+	fi
 fi
 DYNAMIC_SHAPE_ARGS=()
 if [[ "$DYNAMIC_SHAPE" -eq 1 ]]; then

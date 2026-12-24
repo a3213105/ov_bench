@@ -17,7 +17,7 @@ import openvino as ov
 
 from . import tensor_io
 from .application import ModelSpec, random_inputs
-from .utils import OVRuntimeError
+from .utils import OVBError, OVRuntimeError
 
 
 def _t(element, values, dtype=None):
@@ -175,7 +175,7 @@ def _prediction_parameters():
 def run_gather_guard_test(plugin=""):
     for key in ("ONEDNN_MAX_CPU_ISA", "DNNL_MAX_CPU_ISA", "OV_CPU_MAX_ISA"):
         if os.environ.get(key):
-            raise OVRuntimeError("Remove ISA override: " + key)
+            raise OVBError("Remove ISA override: " + key)
     try:
         from openvino import op
         import openvino.opset13 as ops13

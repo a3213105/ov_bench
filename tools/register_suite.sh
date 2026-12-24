@@ -42,7 +42,7 @@ Registration options:
   --models CSV           Model IDs to register (default per family)
   --ir-root DIR          IR root for dinov3/yolo-world/unet (default: ../models_ov)
   --images-dir PATH      JPEG/PNG input images (default: ../test_images)
-  --image-manifest FILE  Prepared image reference (dinov3/yolo-world only)
+  --manifest FILE        Universal input/reference dataset
   --print                Print resolved registration as key="value" lines and exit
   -h, --help             Show this help
 
@@ -55,7 +55,7 @@ SUITE=""
 MODELS=""
 REG_IR_ROOT="${IR_ROOT:-}"
 REG_IMAGES_DIR="${IMAGES_DIR:-}"
-REG_IMAGE_MANIFEST="${IMAGE_MANIFEST:-}"
+REG_MANIFEST="${MANIFEST:-}"
 MODELS_EXPLICIT=0
 PRINT=0
 FORWARD=()
@@ -64,7 +64,7 @@ while (($#)); do
 	case "$1" in
 		-h|--help) usage; exit 0 ;;
 		--print) PRINT=1; shift; continue ;;
-		--suite|--models|--ir-root|--images-dir|--image-manifest)
+		--suite|--models|--ir-root|--images-dir|--manifest)
 			(($# >= 2)) || { echo "Missing value for $1" >&2; exit 2; }
 			[[ "$2" != --* ]] || { echo "Missing value for $1" >&2; exit 2; }
 			case "$1" in
@@ -72,7 +72,7 @@ while (($#)); do
 				--models) MODELS="$2"; MODELS_EXPLICIT=1 ;;
 				--ir-root) REG_IR_ROOT="$2" ;;
 				--images-dir) REG_IMAGES_DIR="$2" ;;
-				--image-manifest) REG_IMAGE_MANIFEST="$2" ;;
+				--manifest) REG_MANIFEST="$2" ;;
 			esac
 			shift 2; continue ;;
 	esac
@@ -120,17 +120,14 @@ check_path() {
 }
 check_path "IR root" "$IR_ROOT"
 check_path "images directory" "$IMAGES_DIR"
-check_path "image manifest" "$REG_IMAGE_MANIFEST"
-if [[ "$SUITE" == "unet" ]]; then
-	[[ -z "$REG_IMAGE_MANIFEST" ]] || { echo "--image-manifest requires dinov3 or yolo-world" >&2; exit 2; }
-fi
+check_path "manifest" "$REG_MANIFEST"
 
 registration_lines() {
 	printf 'SUITES="%s"\n' "$SUITE"
 	printf '%s="%s"\n' "$FAMILY_VAR" "$MODELS"
 	printf 'IR_ROOT="%s"\n' "$IR_ROOT"
 	printf 'IMAGES_DIR="%s"\n' "$IMAGES_DIR"
-	[[ -n "$REG_IMAGE_MANIFEST" ]] && printf 'IMAGE_MANIFEST="%s"\n' "$REG_IMAGE_MANIFEST"
+	[[ -n "$REG_MANIFEST" ]] && printf 'MANIFEST="%s"\n' "$REG_MANIFEST"
 	return 0
 }
 
@@ -141,7 +138,7 @@ fi
 
 pipeline_args=( --suites "$SUITE" "$MODEL_FLAG" "$MODELS"
 	--ir-root "$IR_ROOT" --images-dir "$IMAGES_DIR" )
-[[ -n "$REG_IMAGE_MANIFEST" ]] && pipeline_args+=( --image-manifest "$REG_IMAGE_MANIFEST" )
+[[ -n "$REG_MANIFEST" ]] && pipeline_args+=( --manifest "$REG_MANIFEST" )
 set -- "${pipeline_args[@]}" ${FORWARD[@]+"${FORWARD[@]}"}
 
 exec bash "$TOOLS_DIR/ov_bench_all.sh" "$@"

@@ -178,11 +178,11 @@ validate_paths() {
 			if [[ ! -e "$path" ]]; then echo "Model file not found: $path" >&2; exit 1; fi
 		done
 	fi
+	if [[ -n "$MANIFEST" && ! -f "$MANIFEST" ]]; then echo "Manifest not found: $MANIFEST" >&2; exit 1; fi
 	if contains_suite dinov3 || contains_suite yolo-world; then
 		for path in "$MODEL_ROOT_IMAGES" "$IMAGES_DIR"; do
 			if [[ ! -e "$path" ]]; then echo "Required path not found: $path" >&2; exit 1; fi
 		done
-		if [[ -n "$IMAGE_MANIFEST" && ! -f "$IMAGE_MANIFEST" ]]; then echo "Image manifest not found: $IMAGE_MANIFEST" >&2; exit 1; fi
 	fi
 	if contains_suite unet; then
 		for path in "$MODEL_ROOT_UNET" "$IMAGES_DIR"; do

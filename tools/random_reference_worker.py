@@ -57,7 +57,7 @@ _INTEGER_DTYPES = {
     np.dtype("uint8"), np.dtype("uint16"), np.dtype("uint32"), np.dtype("uint64"),
 }
 _BOOLEAN_DTYPE = np.dtype("bool")
-_FAMILY_BACKEND_NAMES = {"prediction", "dinov3", "yolo-world"}
+_FAMILY_BACKEND_NAMES = {"prediction", "dinov3", "yolo-world", "unet"}
 _YOLO_FILES = {
     "v2.1:640": "yolo_world_v2_1_m_640_stage1-7e1e5299.pth",
     "v2.1:1280": "yolo_world_v2_1_m_1280_stage2-9987dcb1.pth",
