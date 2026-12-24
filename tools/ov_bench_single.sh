@@ -29,22 +29,30 @@ single_output_base() {
 }
 
 # Build the per-suite binary invocation. Registered suites send the whole suite CSV
-# in one call; the generic suite issues one call per --model-file target.
+# in one call; the generic suite issues one call per --model-file target, each
+# into its own output directory and summary entry.
 run_suite_single() {
 	local suite="$1" out="$2"
 	local -a cmd=()
-	local model
+	local model model_dir model_out entry
 	if [[ "$suite" == "generic" ]]; then
 		IFS=',' read -r -a model_list <<< "$(trim_csv "$(suite_models "$suite")")"
 		for model in "${model_list[@]}"; do
 			CURRENT_SUITE="$suite"
 			set_model_args "$model"; set_input_args "$suite"
+			model_dir="$(model_dir_name "$model" "$suite")"
+			model_out="$out/$model_dir"
 			cmd=("$BINARY" --mode all "${MODEL_CMD_ARGS[@]}" "${INPUT_CMD_ARGS[@]}"
 				--precisions "$PRECISIONS" -batch "$BATCH" "${DYNAMIC_SHAPE_ARGS[@]}"
 				--threads "$THREADS" --warmup "$WARMUP"
 				"${PERFORMANCE_ARGS[@]}" --rounds "$ROUNDS" --cpu-pinning "$CPU_PINNING" --perf-count "$PERF_COUNT"
-				--output "$out")
-			run_single_process "$SINGLE_RUN_DIR/${suite}_$(model_dir_name "$model" "$suite").log" "${cmd[@]}"
+				--output "$model_out")
+			run_single_process "$SINGLE_RUN_DIR/${suite}_${model_dir}.log" "${cmd[@]}"
+			if [[ -f "$model_out/summary.tsv" ]]; then
+				entry="$suite-bind_${SINGLE_TASKSET_BIND}:$model_out/summary.tsv"
+				SUMMARY_FILES+=("$entry")
+				printf '%s\n' "$entry" >> "$SINGLE_ENTRIES_FILE"
+			fi
 		done
 	else
 		local csv; csv="$(trim_csv "$(suite_models "$suite")")"
@@ -87,7 +95,7 @@ run_single_instance_tests() {
 			out="$SINGLE_RUN_DIR/$(single_output_base "$suite")"
 			log "Running $suite suite"
 			run_suite_single "$suite" "$out"
-			if [[ -f "$out/summary.tsv" ]]; then
+			if [[ "$suite" != "generic" && -f "$out/summary.tsv" ]]; then
 				local entry="$suite-bind_${SINGLE_TASKSET_BIND}:$out/summary.tsv"
 				SUMMARY_FILES+=("$entry")
 				printf '%s\n' "$entry" >> "$SINGLE_ENTRIES_FILE"

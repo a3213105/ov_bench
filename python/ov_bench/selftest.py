@@ -207,9 +207,9 @@ def run_gather_guard_test(plugin=""):
         if compiled.output(0).get_element_type().get_type_name() != "bf16":
             print("GATHER_GUARD FAIL: output must be BF16")
             return 1
-        # The SDK materialises a bf16 output as a float16 *value* view whose raw
-        # bits equal the true bf16 bits, so compare the bit patterns directly
-        # (identical semantics to the C++ raw-byte guard).
+        # The SDK exposes bf16 output storage as a raw 16-bit view whose bits are
+        # the true bf16 bits, so compare the bit patterns directly (identical
+        # semantics to the C++ raw-byte guard).
         expected_bits = np.array([0x3E00, 0x3E80, 0x3F00], dtype=np.uint16)
         request = compiled.create_infer_request()
         request.set_input_tensor(tensor_io.from_numpy(np.zeros([1, 2560], dtype=np.int32),

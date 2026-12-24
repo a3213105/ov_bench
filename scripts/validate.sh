@@ -26,8 +26,8 @@ validate_suites() {
 	(( ${#suite_list[@]} > 0 )) || { echo "--suites must not be empty" >&2; exit 2; }
 	for item in "${suite_list[@]}"; do
 		case "$item" in
-			dinov3|yolo-world|pred|unet|generic) ;;
-			*) echo "Unsupported suite: $item (choose dinov3,yolo-world,pred,unet,generic)" >&2; exit 2 ;;
+			dinov3|yolo-world|unet|generic) ;;
+			*) echo "Unsupported suite: $item (choose dinov3,yolo-world,unet,generic)" >&2; exit 2 ;;
 		esac
 		[[ -z "${seen[$item]+x}" ]] || { echo "Duplicate suite: $item" >&2; exit 2; }
 		seen["$item"]=1
@@ -91,10 +91,9 @@ validate_common() {
 	if contains_suite generic; then
 		(( ${#MODEL_FILES[@]} > 0 )) || { echo "--model-file is required for the generic suite" >&2; exit 2; }
 	fi
-	if [[ -n "$INPUT_COUNT" ]]; then
-		if [[ ! "$INPUT_COUNT" =~ ^[1-9][0-9]*$ ]]; then echo "--input-count must be a positive integer, got: $INPUT_COUNT" >&2; exit 2; fi
-		contains_suite pred || { echo "--input-count requires the pred suite" >&2; exit 2; }
-		[[ -z "$PRED_MANIFEST" ]] || { echo "--input-count cannot be combined with --pred-manifest" >&2; exit 2; }
+	if (( ${#GENERIC_INPUT_DTYPES[@]} > 0 )); then
+		[[ "$RUNTIME" == "torch" ]] || { echo "--input-dtype is supported only with --runtime torch" >&2; exit 2; }
+		contains_suite generic || { echo "--input-dtype requires --model-file (generic suite)" >&2; exit 2; }
 	fi
         if [[ "$RUNTIME" != "openvino" ]]; then
                 if [[ "$MODE" != "multi" ]]; then
@@ -169,7 +168,7 @@ resolve_instances() {
 
 validate_paths() {
 	local path
-	if [[ -n "$BINARY" ]]; then
+	if [[ "$RUNTIME" == "openvino" && -n "$BINARY" ]]; then
 		for path in "$BINARY"; do
 			if [[ ! -e "$path" ]]; then echo "Required path not found: $path" >&2; exit 1; fi
 		done
@@ -184,12 +183,6 @@ validate_paths() {
 			if [[ ! -e "$path" ]]; then echo "Required path not found: $path" >&2; exit 1; fi
 		done
 		if [[ -n "$IMAGE_MANIFEST" && ! -f "$IMAGE_MANIFEST" ]]; then echo "Image manifest not found: $IMAGE_MANIFEST" >&2; exit 1; fi
-	fi
-	if contains_suite pred; then
-		for path in "$MODEL_ROOT_PRED"; do
-			if [[ ! -e "$path" ]]; then echo "Required path not found: $path" >&2; exit 1; fi
-		done
-		if [[ -n "$PRED_MANIFEST" && ! -f "$PRED_MANIFEST" ]]; then echo "Prediction manifest not found: $PRED_MANIFEST" >&2; exit 1; fi
 	fi
 	if contains_suite unet; then
 		for path in "$MODEL_ROOT_UNET" "$IMAGES_DIR"; do

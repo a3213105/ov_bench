@@ -5,8 +5,9 @@ C++17 toolchain, OpenSSL, libjpeg, libpng, nlohmann-json, OpenVINO, NumPy;
 optional ONNX Runtime/PyTorch with `--with-optional-python`).
 `scripts/build_cpp.sh` builds the `ov_bench` executable; `tools/ov_bench_all.sh`
 then runs every test item over the **registered** model families (select
-`--suites dinov3,yolo-world,pred,unet` or a subset) or over an **arbitrary
-model** via `--model-file` (and `--input-shape` for dynamically-shaped IR):
+`--suites dinov3,yolo-world,unet` or a subset) or over an **arbitrary or
+private model** via its explicit `--model-file` path (and `--input-shape` for
+dynamically-shaped IR):
 
 ```bash
 # 0) Install dependencies (once per machine):
@@ -48,9 +49,10 @@ batch value is included in summaries.
 
 `--dynamic-shape` forwards the engine option that keeps the model's original
 dynamic input shape instead of reshaping registered image models to a static
-shape. It is forwarded to single-process, core-scaling and multi-instance
-performance runs, requires the OpenVINO runtime, and cannot be combined with a
-static `--batch` value.
+shape; for generic PyTorch/HuggingFace inputs it also skips the default
+HuggingFace config reshape. It is forwarded to single-process, core-scaling and
+multi-instance performance runs, requires the OpenVINO runtime, and cannot be
+combined with a static `--batch` value.
 
 ## Unified Results
 
@@ -63,11 +65,12 @@ or compare combinations without combining unlike experiments.
 | Columns | Meaning |
 |---|---|
 | `test_type`, `suite`, `model`, `precision` | Single/multi stage and model identity |
+| `runtime` | Execution runtime: `openvino` or native baseline `onnx`/`torch` |
 | `taskset_bind`, `cpu_pinning`, `hyper_threading`, `sync_start` | Requested binding, pinning, HT and synchronization configuration |
 | `instances`, `instances_completed` | Requested/automatic worker count and completed count |
 | `base_threads_per_instance`, `threads_per_instance` | Base threads and requested worker threads after HT doubling |
 | `warmup`, `cooldown`, `perf_count`, `stability_rounds` | Additional test settings |
-| `measurement_mode`, `iterations`, `duration_seconds` | Count/time budget; inactive budget is blank |
+| `measurement_mode`, `iterations`, `duration_seconds` | Count/time budget; inactive budget is `N/A` |
 | `input_samples_per_instance`, `total_timed_inferences` | Dataset size and actual completed timed calls |
 | `mean_ms`, `max_instance_p99_ms`, `max_instance_elapsed_seconds` | Count-weighted mean inference latency, largest worker P99 and largest worker elapsed time |
 | `total_throughput_fps`, `throughput_per_instance_fps`, `throughput_basis` | Sum of worker FPS, average worker FPS, and wall-clock/inference-only definition |
@@ -86,7 +89,8 @@ across instances: the table retains the maximum worker P99. Mean latency is
 weighted by each worker's completed inference count. Different configurations
 are never averaged into one row. Inactive/missing values (e.g. the non-active
 measurement budget, accuracy columns on performance-only rows) are written as
-`N/A`, never left blank; older intermediate reports may lack the newly added
+`N/A`, never left blank; `measurement_mode` and `throughput_basis` ignore `N/A`
+budget cells. Older intermediate reports may lack the newly added
 metric/path columns.
 
 Per-suite summaries, `multi_instance_summary.tsv`, per-wave aggregate rows and
@@ -153,8 +157,10 @@ FP32 (`--precisions` defaults to `FP32` or may be passed explicitly). Workers
 use the Python backend (the C++ binary is not required for these runs), and
 results are separated under
 `multi_instance/<suite>/<model>/bind_<n>/runtime_<runtime>/` while feeding the
-same `multi_instance_summary.tsv`. Single-process and core-scaling stages
-reject `--runtime onnx|torch`.
+same `multi_instance_summary.tsv` (which now includes a `runtime` column).
+`--input-dtype NAME=DTYPE` (repeatable, with `--runtime torch`) overrides
+inferred native PyTorch input dtypes such as `bool`, `int64`, or `float64`.
+Single-process and core-scaling stages reject `--runtime onnx|torch`.
 
 ```bash
 bash tools/ov_bench_all.sh \
@@ -249,8 +255,9 @@ definition. Worker JSON records `measurement_mode`, `requested_duration_seconds`
 `elapsed_seconds` and actual `samples`/`iterations`; requested iterations are null
 in duration mode. The per-worker TSV adds `timed_inferences` and `elapsed_seconds`.
 The multi-instance TSV adds `duration_seconds` and `total_timed_inferences`;
-its requested `iterations` column is blank in duration mode. Aggregate FPS remains
-the sum of worker FPS, not throughput across the entire pipeline runtime.
+its requested `iterations` column is `N/A` in duration mode (and vice versa for
+`duration_seconds` in iteration mode). Aggregate FPS remains the sum of worker
+FPS, not throughput across the entire pipeline runtime.
 
 ```bash
 bash tools/ov_bench_all.sh \

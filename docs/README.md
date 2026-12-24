@@ -51,8 +51,8 @@ package using `OVBENCH_PYTHON` or `python3`. `scripts/build_cpp.sh` builds the
 native binary; `tools/ov_bench_all.sh` is the all-items orchestrator (build it
 once, then pass `--binary build/ov_bench`) and delegates to the single-process,
 core-scaling, multi-instance and summary item scripts. Registered-model runs
-select `--suites dinov3,yolo-world,pred,unet`; arbitrary models use
-`--model-file`.
+select `--suites dinov3,yolo-world,unet`; arbitrary or private models use
+`--model-file` with their explicit model path.
 
 ## Supported models
 
@@ -61,9 +61,13 @@ select `--suites dinov3,yolo-world,pred,unet`; arbitrary models use
 | DINOv3 | `dinov3-convnext-tiny-pretrain-lvd1689m`, `dinov3-convnext-small-pretrain-lvd1689m`, `dinov3-convnext-base-pretrain-lvd1689m`, `dinov3-convnext-large-pretrain-lvd1689m`, `dinov3-vits16-pretrain-lvd1689m`, `dinov3-vits16plus-pretrain-lvd1689m`, `dinov3-vitb16-pretrain-lvd1689m`, `dinov3-vitl16-pretrain-lvd1689m`, `dinov3-vith16plus-pretrain-lvd1689m`, `dinov3-vit7b16-pretrain-lvd1689m` | Existing XML/BIN IR, RGB normalized NCHW 224 |
 | YOLO-World | `v2:640`, `v2:1280`, `v2.1:640`, `v2.1:1280` | Existing XML/BIN IR, letterboxed RGB; three raw heads |
 | UNet | `unet_carvana_scale0.5_epoch2`, `unet_carvana_scale1.0_epoch2` | Existing XML/BIN IR; cubic resize to the deployment scale (0.5 / 1.0 of source), unnormalized 0..1 RGB, no crop |
-| Prediction (`pred`) | `26Q2_round13_run2_e40_no_map_attn`, `ped_26Q1_history_data_gen4_800v2_issue2_e23_refine`, `vehicle_q2_release_v0_w_leading_25` | Existing ONNX models with synthetic multi-input tensors; 11 / 5 / 15 output ports |
 These are numerical inference tests, not detection decoding/NMS or business
 quality evaluation.
+
+Models outside these registered image families (including private models) are
+not registered by ID or suite. Run them directly by model file path with
+`--model-file` (or `--model-file FILE[,FILE...]` in the pipeline), adding
+`--input-shape NAME=DIMS` for any dynamic dimensions.
 
 ## Build and regression tests
 
@@ -153,9 +157,10 @@ differences between the backends:
   accuracy and single-item suites use. Reproducibility holds per backend for
   a fixed `--seed`; for cross-engine `random-accuracy` comparisons, compare
   against recorded input hashes, not assumed stream positions.
-- BF16 outputs materialize through the Python runtime as a bit-identical
-  float16 value view, so byte-level md5 comparisons match the native raw-byte
-  handling.
+- BF16 values are decoded from their raw 16-bit storage into float32 for
+  numerical comparisons and encoded back with round-to-nearest-even when
+  creating inputs; byte-level md5/byte provenance uses the raw BF16 bit
+  patterns, matching the native raw-byte handling.
 - Native `--runtime onnx|torch` performance baselines are implemented only by
   the Python backend. The engine-level form requires `--model-file` and
   `--mode performance`; the pipeline additionally supports it for the
@@ -194,8 +199,8 @@ tools/ov_bench_all.sh --binary build/ov_bench \
 ```
 
 Repeat `--model-file FILE` for multiple models; add `--input-shape` per dynamic
-input. Registered families use the same entry point with
-`--suites dinov3,yolo-world,pred,unet` (or the per-family wrappers under
+input. Registered image families use the same entry point with
+`--suites dinov3,yolo-world,unet` (or the per-family wrappers under
 `examples/scripts/register_*.sh`).
 
 3) **Partial tests** — pick the item or engine mode that is needed:
@@ -296,22 +301,22 @@ synchronized waves. A single `--batch 0` runs only dynamic batch.
 
 `--dynamic-shape` keeps the model's original dynamic input shape instead of
 reshaping registered image models (DINOv3 / YOLO-World / UNet) to their static
-`[1,3,size,size]` shape. It applies to model execution modes only, requires the
-OpenVINO runtime, and cannot be combined with a static `--batch` value. Use it
-to measure the dynamic-shape execution path (extra Reorder/Transpose nodes and
-lost fusions); the default remains the static reshape.
+`[1,3,size,size]` shape. For generic PyTorch/HuggingFace inputs converted by
+the Python backend it also skips the default static reshape derived from
+HuggingFace config (`pixel_values`), preserving the converted model's dynamic
+shape; the derived HuggingFace shape is still used to generate random inputs
+when no explicit `--input-shape` is supplied, while other dynamic models need
+explicit `--input-shape` values for their dynamic dimensions. It applies to
+model execution modes only, requires the OpenVINO runtime, and cannot be
+combined with a static `--batch` value. Use it to measure the dynamic-shape
+execution path (extra Reorder/Transpose nodes and lost fusions); the default
+remains the static reshape.
 
 Single mode defaults to 12 explicit OpenVINO threads; `--threads N` changes the
 count. Core-scaling binds N physical cores and uses N OpenVINO threads.
 `throughput_fps`
 uses measured wall time; `inference_throughput_fps` is calculated from mean
 single-inference latency.
-
-For generated inputs, `--input-count N` controls the random tensor
-pool (default 10). A count of 1 binds one input set and reuses it; a larger
-count cycles through pre-generated tensors and rebinds each request. In multi
-mode, every worker process generates its own in-memory pool and writes to its
-own result directory; this works with bound or unbound taskset modes.
 
 In single mode, `--taskset-bind 1` binds execution to available CPUs on the
 selected NUMA node, `0` leaves the process unbound, and `2` runs both variants
@@ -361,7 +366,14 @@ checkpoints also require `transformers` and `safetensors`.
 
 Example inputs are created from `--input-shape`; for HuggingFace image models
 the shape is also derived from `config.json` / `preprocessor_config.json` when
-no explicit shape is supplied. Single-module state_dict files cannot be
+no explicit shape is supplied. `--dynamic-shape` skips that default static
+reshape for generic PyTorch/HuggingFace conversion. Native PyTorch baseline
+inputs infer element types from forward annotations when present (for example
+`torch.BoolTensor`, `torch.IntTensor`, `torch.DoubleTensor`), defaulting to
+`f32`; TorchScript schema parameter names are used when Python signature
+introspection is unavailable, and `--input-dtype NAME=DTYPE` (repeatable;
+for example `--input-dtype idx=int64`) overrides the inferred dtype when the
+saved TorchScript no longer carries Python annotations. Single-module state_dict files cannot be
 converted without an architecture (use a TorchScript/pickled module or a
 HuggingFace directory). Provenance in `results.json` records the PyTorch path
 and hash (or `config_md5` and weight file sizes for HuggingFace directories).
@@ -687,8 +699,9 @@ the same `multi_instance_summary.tsv`; their result trees are separated under
 `multi_instance/<suite>/<model>/bind_<n>/runtime_<runtime>/`. Case records
 carry `runtime` and a `framework` block (ORT/PyTorch version, provider and
 thread configuration), and `effective_config` records the requested affinity
-and thread settings. ONNX Runtime and PyTorch are optional Python
-dependencies (`scripts/install_env.sh --with-optional-python`).
+and thread settings. The multi-instance and unified summaries also include a
+`runtime` column (`openvino`, `onnx`, or `torch`). ONNX Runtime and PyTorch are
+optional Python dependencies (`scripts/install_env.sh --with-optional-python`).
 
 ## Native runtime memory and release diagnostics
 

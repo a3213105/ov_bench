@@ -16,6 +16,7 @@ append_unified_summary() {
 		NF {
 			if (kind == "single") {
 				suite = suite_name
+				runtime_name = "openvino"
 				binding = 0
 				if (suite_name ~ /-bind_[01]$/) {
 					binding = substr(suite_name, length(suite_name), 1)
@@ -74,12 +75,22 @@ append_unified_summary() {
 				result_dir = field("result_dir")
 				batch = field("batch")
 				if (batch == "") batch = configured_batch
+				runtime_name = field("runtime")
+				if (runtime_name == "") {
+					if (index(result_dir, "/runtime_onnx/") > 0) runtime_name = "onnx"
+					else if (index(result_dir, "/runtime_torch/") > 0) runtime_name = "torch"
+					else runtime_name = "openvino"
+				}
 			}
+			# Inactive measurement budgets are written as N/A in per-stage tables;
+			# normalize them so they do not select duration mode.
+			if (requested_iterations == "N/A") requested_iterations = ""
+			if (requested_duration == "N/A") requested_duration = ""
 			measurement = requested_duration != "" ? "duration" : "iterations"
 			throughput_basis = measurement == "duration" ? "wall_clock" : "inference_only"
 			# Empty cells (e.g. accuracy/MD5 for performance-only rows, the inactive
 			# measurement budget) are reported as N/A instead of left blank.
-			print na(kind), na(suite), na(field("model")), na(field("precision")), na(batch), na(binding), na(cpu_pin),
+			print na(kind), na(suite), na(field("model")), na(field("precision")), na(runtime_name), na(batch), na(binding), na(cpu_pin),
 				na(ht), na(synchronization), na(instances), na(completed), na(base_threads), na(worker_threads), na(effective_threads),
 				na(warmup_calls), na(cooldown_calls), na(measurement), na(requested_iterations), na(requested_duration),
 				na(profiling), na(rounds), na(images), na(calls), na(elapsed), na(mean), na(p99), na(fps), na(per_instance_fps),
@@ -94,7 +105,7 @@ for summary_entry in "${SUMMARY_FILES[@]}"; do
 done
 
 {
-	printf 'test_type\tsuite\tmodel\tprecision\tbatch\ttaskset_bind\tcpu_pinning\thyper_threading\tsync_start\tinstances\tinstances_completed\tbase_threads_per_instance\tthreads_per_instance\teffective_threads\twarmup\tcooldown\tmeasurement_mode\titerations\tduration_seconds\tperf_count\tstability_rounds\tinput_samples_per_instance\ttotal_timed_inferences\tmax_instance_elapsed_seconds\tmean_ms\tmax_instance_p99_ms\ttotal_throughput_fps\tthroughput_per_instance_fps\tthroughput_basis\taccuracy_passed\tmd5_consistent\tstable_outputs_finite\tstatus\tsource_summary\tresult_dir\n'
+	printf 'test_type\tsuite\tmodel\tprecision\truntime\tbatch\ttaskset_bind\tcpu_pinning\thyper_threading\tsync_start\tinstances\tinstances_completed\tbase_threads_per_instance\tthreads_per_instance\teffective_threads\twarmup\tcooldown\tmeasurement_mode\titerations\tduration_seconds\tperf_count\tstability_rounds\tinput_samples_per_instance\ttotal_timed_inferences\tmax_instance_elapsed_seconds\tmean_ms\tmax_instance_p99_ms\ttotal_throughput_fps\tthroughput_per_instance_fps\tthroughput_basis\taccuracy_passed\tmd5_consistent\tstable_outputs_finite\tstatus\tsource_summary\tresult_dir\n'
 	for summary_entry in "${SUMMARY_FILES[@]}"; do
 		group="${summary_entry%%:*}"
 		summary="${summary_entry#*:}"
@@ -138,7 +149,7 @@ aggregate_instance_results() {
 			"${worker_dirs[$index]}/results/summary.tsv" >> "$metrics_file"
 	done
 	awk -F '\t' -v OFS='\t' -v suite="$suite" -v model="$model" -v precision="$precision" \
-		-v instances="$instance_count" -v threads="$WAVE_THREADS" \
+		-v runtime="$RUNTIME" -v instances="$instance_count" -v threads="$WAVE_THREADS" \
 		-v warmup="$WARMUP" -v iterations="$ITERATIONS" -v binding="$TASKSET_BIND" \
 		-v ht="$WAVE_HYPER_THREADING" -v base_threads="$INSTANCE_THREADS" -v duration="$DURATION" \
 		-v sync_start="$SYNC_START" -v result_dir="$case_root" '
@@ -168,8 +179,8 @@ aggregate_instance_results() {
 				status = failed[batch] ? "FAIL" : "PASS"
 				mean = total_calls[batch] > 0 ?
 					sprintf("%.9f", weighted_latency[batch] / total_calls[batch]) : "N/A"
-				printf "%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%d\t%.9f\t%.9f\t%.9f\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					suite, model, precision, batch, instances, threads, warmup, iterations_str,
+				printf "%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%s\t%d\t%.9f\t%.9f\t%.9f\t%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					suite, model, precision, runtime, batch, instances, threads, warmup, iterations_str,
 					count[batch], total_fps[batch], total_fps[batch] / instances, max_p99[batch],
 					status, binding, ht, base_threads, duration_str, total_calls[batch], sync_start,
 					mean, max_elapsed[batch], inputs[batch], result_dir

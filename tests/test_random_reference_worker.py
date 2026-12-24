@@ -68,16 +68,15 @@ class RandomReferenceWorkerTests(unittest.TestCase):
         candidates = [
             root / "sample_model" / "sample_model.onnx",
             root / "sample_model.onnx",
-            ref / "pred_model" / "sample_model.onnx",
+            ref / "sample_model" / "sample_model.onnx",
+            ref / "sample_model.onnx",
         ]
         for path in candidates:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"fixture")
-        self.assertEqual(worker.discover_onnx(config), candidates[0].resolve())
-        candidates[0].unlink()
-        self.assertEqual(worker.discover_onnx(config), candidates[1].resolve())
-        candidates[1].unlink()
-        self.assertEqual(worker.discover_onnx(config), candidates[2].resolve())
+        for expected in candidates:
+            self.assertEqual(worker.discover_onnx(config), expected.resolve())
+            expected.unlink()
 
     def test_broken_discovered_onnx_is_fatal_without_pytorch_fallback(self):
         config = base_config(self.root)

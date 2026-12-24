@@ -21,7 +21,7 @@ from . import tensor_io
 from .application import (ModelSpec, apply_default_sdpa_bf16, find_model, load_model,
                           model_path, model_specs, random_inputs, validate_input,
                           validate_inputs)
-from .torch_model import is_torch_model_path, hf_model_dir
+from .torch_model import default_input_shapes, is_torch_model_path, hf_model_dir
 from .image import preprocess_image
 from . import session as _session
 from .session import Session, copy_outputs
@@ -84,9 +84,8 @@ class Options:
     model_file: str = ""
     runtime: str = "openvino"
     input_shapes: dict = field(default_factory=dict)
+    input_dtypes: dict = field(default_factory=dict)
     random_samples: int = 10
-    input_count: int = 10
-    input_count_explicit: bool = False
     reference_root: str = ""
     reference_config: str = ""
     random_shapes: str = ""
@@ -127,8 +126,8 @@ _HEADERS = (
     "  --runtime openvino|onnx|torch   Benchmark the original model natively (performance baseline)\n"
     "  --model-file FILE               Test an unregistered ONNX/XML/PyTorch model with native random inputs\n"
     "  --input-shape NAME=DIM[,DIM...]  Override one input shape; repeat per input\n"
+    "  --input-dtype NAME=DTYPE         Override one native PyTorch input dtype; repeat per input\n"
     "  --samples 10 --seed 43          Generic random dataset size and seed\n"
-    "  --input-count 10                Prediction random input tensor count\n"
     "  --images FILE_OR_DIR            Native JPEG/PNG preprocessing\n"
     "  --manifest FILE --prepared-inputs  Raw input/FP32-reference dataset\n"
     "  --mode performance|accuracy|random-accuracy|stability|all|preprocess|single\n"
@@ -242,9 +241,6 @@ def parse(argv):
             o.runtime = value
         elif key == "--samples":
             o.random_samples = _positive_integer(value)
-        elif key == "--input-count":
-            o.input_count = _positive_integer(value)
-            o.input_count_explicit = True
         elif key == "--input-shape":
             separator = value.find("=")
             if separator <= 0:
@@ -261,6 +257,17 @@ def parse(argv):
             if name in o.input_shapes:
                 fail("Duplicate --input-shape input name")
             o.input_shapes[name] = shape
+        elif key == "--input-dtype":
+            separator = value.find("=")
+            if separator <= 0 or separator + 1 >= len(value):
+                fail("--input-dtype requires NAME=DTYPE")
+            name = value[:separator]
+            dtype = tensor_io.normalize_dtype_name(value[separator + 1:])
+            if dtype is None:
+                fail("Unsupported --input-dtype dtype: " + value[separator + 1:])
+            if name in o.input_dtypes:
+                fail("Duplicate --input-dtype input name")
+            o.input_dtypes[name] = dtype
         elif key == "--output":
             o.output = value
         elif key in ("-batch", "--batch"):
@@ -353,10 +360,6 @@ def parse(argv):
             fail("--iterations and --duration are mutually exclusive")
         if o.mode not in ("performance", "all"):
             fail("--duration requires --mode performance or all")
-    if o.input_count_explicit and o.mode not in ("performance", "all"):
-        fail("--input-count requires --mode performance or all")
-    if o.input_count_explicit and (o.prepared or o.manifest or o.model_file):
-        fail("--input-count requires generated prediction inputs, not a manifest or --model-file")
     if (o.atol or o.rtol) and o.mode != "random-accuracy":
         fail("--atol and --rtol require --mode random-accuracy")
     if o.resample_common_cosine_failures and o.mode != "random-accuracy":
@@ -389,8 +392,8 @@ def parse(argv):
             fail("--model-file supports performance, accuracy, stability, all and preprocess")
         o.model_file = absolute(o.model_file)
         o.model_root = str(Path(o.model_file).parent)
-    elif o.input_shapes or o.random_samples != 10:
-        fail("--input-shape and --samples require --model-file")
+    elif o.input_shapes or o.random_samples != 10 or o.input_dtypes:
+        fail("--input-shape, --input-dtype and --samples require --model-file")
     if o.runtime != "openvino":
         if not o.model_file:
             fail("--runtime onnx|torch requires --model-file")
@@ -408,6 +411,8 @@ def parse(argv):
                      "use --precisions FP32, or the OpenVINO runtime for BF16/FP16")
         else:
             o.precision = "FP32"
+    if o.input_dtypes and o.runtime != "torch":
+        fail("--input-dtype is supported only with --runtime torch")
     if not o.output or not o.model_root:
         fail("--output and --model-root are required")
     if o.hyper_threading is not None and o.mode in ("random-accuracy", "tolerance-search"):
@@ -471,12 +476,13 @@ def generic_model_id(path):
 def source_provenance(source_model):
     path = Path(source_model)
     text = str(source_model)
-    if text.endswith(".xml"):
+    lower = path.suffix.lower()
+    if lower == ".xml":
         xml_path = str(source_model)
         bin_path = os.path.splitext(xml_path)[0] + ".bin"
         return {"xml": absolute(xml_path), "xml_md5": md5_file(xml_path),
                 "bin_md5": md5_file(bin_path)}
-    if text.endswith(".onnx"):
+    if lower == ".onnx":
         return {"onnx": absolute(text), "onnx_md5": md5_file(text)}
     if is_torch_model_path(path):
         hf_dir = path if path.is_dir() else hf_model_dir(path)
@@ -727,10 +733,14 @@ def samples_for(spec, model, o, manifest):
     else:
         if spec.family in ("prediction", "generic"):
             generator = _seed_generator(o.seed, spec.id)
-            count = o.input_count if spec.family == "prediction" else o.random_samples
+            count = o.random_samples
+            input_shapes = o.input_shapes
+            if (spec.family == "generic" and o.dynamic_shape and not input_shapes
+                    and spec.artifact and is_torch_model_path(spec.artifact)):
+                input_shapes = default_input_shapes(spec.artifact)
             for sample in range(count):
                 name = "synthetic_%02d" % sample
-                inputs = random_inputs(spec, model, generator, o.input_shapes)
+                inputs = random_inputs(spec, model, generator, input_shapes)
                 samples.append(Sample(name, inputs, []))
         else:
             for path in image_files(o.images):
@@ -873,7 +883,6 @@ def run(o):
         "rounds": o.rounds, "threshold": o.threshold,
         "step_timeout_seconds": o.step_timeout_seconds,
         "prepared_inputs": o.prepared, "sdpa_bf16": o.sdpa_bf16,
-        "random_input_count": o.input_count,
         "model_root": absolute(o.model_root),
         "images": o.images, "manifest": o.manifest,
         "manifest_md5": md5_file(o.manifest) if o.manifest else "",

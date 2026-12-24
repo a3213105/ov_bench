@@ -12,10 +12,11 @@ Porting notes (differences from the C++ engine, documented on purpose):
   (normal(0,0.1) float, uniform{0,1} integer, Bernoulli(0.75) boolean) but the
   streams are NOT bit-identical to the C++ mt19937_64 sequence. Reproducibility
   holds *within* the Python backend for a fixed --seed.
-- BF16 outputs materialise through OpenVINO Python as a float16 *value* view
-  whose raw bits equal the true bf16 bits (SDK 2025.4 behaviour). Byte- and
-  bit-level consumers (md5, gather-guard) therefore compare the bit patterns
-  directly, identical in meaning to the native raw-byte handling.
+- BF16 values are decoded from their raw 16-bit storage into float32 for
+  numeric calculations and encoded with round-to-nearest-even when writing
+  tensors. Byte- and bit-level consumers (md5, gather-guard) compare the raw
+  BF16 bit patterns directly, identical in meaning to the native raw-byte
+  handling.
 - The FP16 DINOv3 ViT SDPA->BF16 graph rewrite is implemented on both
   backends with the same rewrite semantics (a BF16 subgraph per SDPA node
   plus a Convert back to the original element type); the Python port uses

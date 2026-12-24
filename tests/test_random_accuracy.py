@@ -430,12 +430,12 @@ class RandomAccuracyTests(unittest.TestCase):
 
     def test_unavailable_python_produces_error_report(self):
         result, payload, _ = self.run_native("--reference-python", "/no/such/python")
-        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.returncode, 1)
         self.assertEqual(payload["status"], "ERROR")
         self.assertIn("Cannot start reference worker", payload["error"])
 
     def test_existing_accuracy_mode_still_requires_manifest(self):
-        result, _, _ = self.run_native("--mode", "accuracy")
+        result, _, _ = self.run_native("--mode", "accuracy", "--prepared-inputs")
         self.assertEqual(result.returncode, 2)
         self.assertIn("--manifest", result.stderr)
 
@@ -447,53 +447,6 @@ class RandomAccuracyTests(unittest.TestCase):
                 self.assertIsNone(payload)
                 self.assertIn("ERROR:", result.stderr)
                 self.assertIn(flag, result.stderr)
-
-    def test_prediction_onnx_reference_and_nondegenerate_masks(self):
-        import onnx
-        from onnx import TensorProto, helper
-
-        model_id = "ped_26Q1_history_data_gen4_800v2_issue2_e23_refine"
-        names = [
-            "agents_feature", "agents_mask", "map_objects_feature", "map_objects_mask",
-            "skeleton_feature", "skeleton_mask", "route_feature", "route_mask",
-            "lidar_patch_feature", "lidar_patch_mask", "patch_cuboid_feature", "patch_cuboid_mask",
-        ]
-        output_names = ["trajs", "traj_probs", "yield_prob", "covariance", "ignore_ego_intention_prob"]
-        nodes, infos = [], []
-        accumulated = None
-        for i, name in enumerate(names):
-            boolean = name.endswith("_mask")
-            infos.append(helper.make_tensor_value_info(name, TensorProto.BOOL if boolean else TensorProto.FLOAT,
-                                                       ["batch", 2, 3]))
-            value = name
-            if boolean:
-                value = f"cast_{i}"
-                nodes.append(helper.make_node("Cast", [name], [value], to=TensorProto.FLOAT))
-            if accumulated is None:
-                accumulated = value
-            else:
-                new = f"sum_{i}"
-                nodes.append(helper.make_node("Add", [accumulated, value], [new]))
-                accumulated = new
-        for name in output_names:
-            nodes.append(helper.make_node("Identity", [accumulated], [name]))
-        graph = helper.make_graph(nodes, "prediction", infos, [
-            helper.make_tensor_value_info(name, TensorProto.FLOAT, ["batch", 2, 3]) for name in output_names
-        ])
-        model = helper.make_model(graph, opset_imports=[helper.make_opsetid("", 13)])
-        model.ir_version = 10
-        onnx.save(model, self.models / f"{model_id}.onnx")
-        result, payload, _ = self.run_native("--model", model_id)
-        self.assertIn(result.returncode, (0, 1), result.stderr)
-        for case in payload["cases"]:
-            self.assertEqual(case["reference"]["backend"], "ONNX Runtime FP32")
-            for record in case["accuracy"]["records"]:
-                self.assertEqual(len(record["inputs"]), 12)
-                self.assertEqual([x["name"] for x in record["outputs"]], output_names)
-                self.assertTrue(all(x["finite"] for x in record["outputs"]))
-                self.assertTrue(all(x["shape"] == [1, 2, 3] for x in record["outputs"]))
-            if case["precision"] == "FP32":
-                self.assertEqual(case["accuracy"]["passed_images"], 2)
 
 
 if __name__ == "__main__":

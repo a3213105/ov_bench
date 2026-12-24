@@ -88,19 +88,32 @@ def _has_hf_config(directory: Path) -> bool:
     return (directory / "config.json").is_file()
 
 
+def _is_hf_weight_name(name: str) -> bool:
+    name = name.lower()
+    return (name in _HF_WEIGHT_NAMES or name.endswith(".safetensors")
+            or name == "pytorch_model.bin"
+            or (name.startswith("pytorch_model-") and name.endswith(".bin")))
+
+
+def _has_hf_weights(directory: Path) -> bool:
+    try:
+        for item in directory.iterdir():
+            if item.is_file() and _is_hf_weight_name(item.name):
+                return True
+    except OSError:
+        return False
+    return False
+
+
 def hf_model_dir(path) -> Path | None:
     """Return the HuggingFace model directory for *path*, if applicable."""
     path = Path(path)
     if path.is_dir():
-        return path if _has_hf_config(path) else None
+        return path if (_has_hf_config(path) and _has_hf_weights(path)) else None
     parent = path.parent
-    if not _has_hf_config(parent):
+    if not (_has_hf_config(parent) and _is_hf_weight_name(path.name)):
         return None
-    name = path.name.lower()
-    suffix = path.suffix.lower()
-    if name in _HF_WEIGHT_NAMES or suffix in (".safetensors", ".bin"):
-        return parent
-    return None
+    return parent
 
 
 def is_torch_model_path(path) -> bool:
@@ -229,14 +242,161 @@ def _adapter_module(model, torch):
     return OutputAdapter(model).eval()
 
 
-def _forward_params(model):
+def _schema_parameters(model):
+    try:
+        schema = model.forward.schema
+    except Exception:
+        return []
+    arguments = getattr(schema, "arguments", None)
+    if arguments is None:
+        return []
+    parameters = []
+    for argument in arguments:
+        name = getattr(argument, "name", "")
+        if name:
+            parameters.append((name, inspect.Parameter.empty))
+    return parameters
+
+
+def _forward_parameters(model):
+    try:
+        signature = inspect.signature(model.forward)
+    except Exception:
+        signature = None
+    parameters = []
+    if signature is not None:
+        for name, parameter in signature.parameters.items():
+            if name == "self" or name.startswith("_"):
+                continue
+            if parameter.kind in (inspect.Parameter.VAR_POSITIONAL,
+                                  inspect.Parameter.VAR_KEYWORD):
+                continue
+            parameters.append((name, parameter.annotation))
+    if parameters:
+        return parameters
+    return [(name, annotation) for name, annotation in _schema_parameters(model)
+            if name != "self" and not name.startswith("_")]
+
+
+def _required_forward_params(model):
+    """Return required Python forward parameter names when introspectable."""
     try:
         signature = inspect.signature(model.forward)
     except Exception:
         return []
-    return [name for name in signature.parameters
-            if name not in ("self", "args", "kwargs")
-            and not name.startswith("_")]
+    required = []
+    for name, parameter in signature.parameters.items():
+        if name == "self" or name.startswith("_"):
+            continue
+        if parameter.kind in (inspect.Parameter.VAR_POSITIONAL,
+                              inspect.Parameter.VAR_KEYWORD):
+            continue
+        if parameter.default is inspect.Parameter.empty:
+            required.append(name)
+    return required
+
+
+def _forward_params(model):
+    return [name for name, _annotation in _forward_parameters(model)]
+
+
+_TORCH_DTYPE_TEXT = {
+    "bool": "boolean",
+    "torch.bool": "boolean",
+    "BoolTensor": "boolean",
+    "int8": "i8",
+    "torch.int8": "i8",
+    "CharTensor": "i8",
+    "int16": "i16",
+    "torch.int16": "i16",
+    "ShortTensor": "i16",
+    "int32": "i32",
+    "torch.int32": "i32",
+    "IntTensor": "i32",
+    "int64": "i64",
+    "torch.int64": "i64",
+    "LongTensor": "i64",
+    "uint8": "u8",
+    "torch.uint8": "u8",
+    "ByteTensor": "u8",
+    "float16": "f16",
+    "torch.float16": "f16",
+    "HalfTensor": "f16",
+    "bfloat16": "bf16",
+    "torch.bfloat16": "bf16",
+    "BFloat16Tensor": "bf16",
+    "float32": "f32",
+    "torch.float32": "f32",
+    "FloatTensor": "f32",
+    "float": "f32",
+    "float64": "f64",
+    "torch.float64": "f64",
+    "DoubleTensor": "f64",
+    "double": "f64",
+}
+
+
+def _annotation_dtype(annotation, torch):
+    if annotation is inspect.Parameter.empty or annotation is None:
+        return "f32"
+    args = getattr(annotation, "__args__", None)
+    if args:
+        remaining = [item for item in args if item is not type(None)]
+        if len(remaining) == 1:
+            return _annotation_dtype(remaining[0], torch)
+    if isinstance(annotation, torch.dtype):
+        return _TORCH_DTYPE_TEXT.get(str(annotation), "f32")
+    if isinstance(annotation, str):
+        text = annotation.strip()
+        if ("|" in text or "Union[" in text or
+                text.startswith("Optional[") or
+                text.startswith("typing.Optional[") or
+                text.startswith("typing.Union[")):
+            cleaned = (text.replace("typing.", "").replace("Optional[", "")
+                       .replace("Union[", "").replace("]", ""))
+            for group in cleaned.split("|"):
+                for part in group.split(","):
+                    part = part.strip()
+                    if part and part not in ("None", "NoneType", ""):
+                        dtype = _annotation_dtype(part, torch)
+                        if dtype != "f32" or "Tensor" in part or part in _TORCH_DTYPE_TEXT:
+                            return dtype
+            return "f32"
+        if text in _TORCH_DTYPE_TEXT:
+            return _TORCH_DTYPE_TEXT[text]
+        short = text.rsplit(".", 1)[-1]
+        if short in _TORCH_DTYPE_TEXT:
+            return _TORCH_DTYPE_TEXT[short]
+        return "f32"
+    name = getattr(annotation, "__name__", None)
+    if name in _TORCH_DTYPE_TEXT:
+        return _TORCH_DTYPE_TEXT[name]
+    return "f32"
+
+
+def torch_input_dtypes(model, torch):
+    """Infer OV dtype names for a PyTorch forward signature (default f32)."""
+    return {name: _annotation_dtype(annotation, torch)
+            for name, annotation in _forward_parameters(model)}
+
+
+def validate_torch_input_names(model, shapes):
+    if not shapes:
+        return
+    forward_params = _forward_params(model)
+    if not forward_params:
+        return
+    unresolved = [key for key in shapes if key not in forward_params]
+    if unresolved:
+        raise OVRuntimeError(
+            "PyTorch model input name/shape mismatch: --input-shape names %s "
+            "do not match forward parameters %s" % (unresolved, forward_params))
+    missing = [name for name in _required_forward_params(model)
+               if name not in shapes]
+    if missing:
+        raise OVRuntimeError(
+            "PyTorch model requires missing input(s) %s; forward parameters are %s"
+            % (missing, forward_params))
 
 
 def _shape_value(value):
@@ -404,12 +564,27 @@ def unwrap_torch_output(output, torch):
     return _unwrap_output(output, torch)
 
 
-def load_torch_model(path, input_shapes=None):
+def default_input_shapes(path):
+    """HuggingFace config-derived default input shapes for *path*, if any."""
+    model_dir = hf_model_dir(path)
+    return _hf_default_shapes(model_dir) if model_dir is not None else {}
+
+
+def load_torch_model(path, input_shapes=None, dynamic_shape=False):
     """Load a PyTorch model file/directory and convert it to OpenVINO."""
     path = Path(path)
     shapes = {str(name): [int(dim) for dim in dims]
               for name, dims in (input_shapes or {}).items()}
     model, torch, metadata, default_shapes = load_native_torch(path)
+    validate_torch_input_names(model, shapes)
+    forward_params = _forward_params(model)
+    if len(shapes) == 1 and len(forward_params) > 1:
+        single_name = next(iter(shapes))
+        if single_name != forward_params[0]:
+            raise OVRuntimeError(
+                "PyTorch conversion with a single --input-shape requires the "
+                "first forward parameter %s (got %s); specify all model inputs"
+                % (forward_params[0], single_name))
 
     effective_shapes = shapes or default_shapes
     example_input, effective_shapes = _build_example_input(
@@ -417,7 +592,7 @@ def load_torch_model(path, input_shapes=None):
     if example_input is not None:
         ov_model = _convert_with_example(
             model, example_input, effective_shapes, torch)
-        if not shapes:
+        if not shapes and not dynamic_shape:
             _reshape_from_defaults(ov_model, default_shapes)
     else:
         ov_model = _convert_without_example(model)

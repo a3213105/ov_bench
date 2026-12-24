@@ -103,7 +103,8 @@ def _path_candidates(config: dict[str, Any], family: str, artifact: str) -> list
         candidates.extend((
             model_root / artifact / f"{artifact}.onnx",
             model_root / f"{artifact}.onnx",
-            reference_root / "pred_model" / f"{artifact}.onnx",
+            reference_root / artifact / f"{artifact}.onnx",
+            reference_root / f"{artifact}.onnx",
         ))
     else:
         roots = (model_root, reference_root)
@@ -390,7 +391,7 @@ class ReferenceWorker:
         self.artifact = _required_string(config, "artifact")
         self.model_root = _absolute(_required_string(config, "model_root"))
         self.reference_root = _absolute(
-            config.get("reference_root", "/home/sgui/2026/models")
+            config.get("reference_root") or config["model_root"]
         )
         self.threads = config.get("threads", 1)
         if isinstance(self.threads, bool) or not isinstance(self.threads, int) or self.threads < 1:

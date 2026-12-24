@@ -86,10 +86,6 @@ bash examples/scripts/register_yolo_world.sh \
     --binary build/ov_bench --mode all
 ```
 
-The legacy pred-suite registration example is not tracked in this repository;
-when present it is kept only as a git-ignored `tmp/examples/scripts/register_pred.sh`
-(the pred family is not part of the default image-model flow).
-
 Scripts here that need the project use it relative to their own location; some
 older one-off scripts still carry frozen absolute paths and are kept as-is for
 reproducibility only.

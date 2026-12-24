@@ -15,16 +15,40 @@ import openvino as ov
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "python"))
 
-from ov_bench.torch_model import hf_model_dir, is_torch_model_path, load_torch_model
+from ov_bench.torch_model import (hf_model_dir, is_torch_model_path,
+                                  load_torch_model, torch_input_dtypes)
 
 try:
     import torch as _TORCH
     class AddOneModule(_TORCH.nn.Module):
         def forward(self, x):
             return x + 1.0
+
+    class DTypeModule(_TORCH.nn.Module):
+        def forward(self, x, mask, idx):
+            return x + idx.to(x.dtype) + mask.to(x.dtype)
+
+    class AnnotatedModule(_TORCH.nn.Module):
+        def forward(self, x: _TORCH.FloatTensor,
+                    mask: _TORCH.BoolTensor,
+                    idx: _TORCH.IntTensor,
+                    scale: _TORCH.DoubleTensor):
+            return x
+
+    class OptionalInputModule(_TORCH.nn.Module):
+        def forward(self, x, mask=None):
+            return x + (mask if mask is not None else 0)
+
+    class OptionalInputsModule(_TORCH.nn.Module):
+        def forward(self, x=None, mask=None):
+            return (x if x is not None else 0) + (mask if mask is not None else 0)
 except Exception:
     _TORCH = None
     AddOneModule = None
+    DTypeModule = None
+    AnnotatedModule = None
+    OptionalInputModule = None
+    OptionalInputsModule = None
 
 
 def _torch():
@@ -76,6 +100,12 @@ class TorchModelLoadingTests(unittest.TestCase):
         self.assertTrue(is_torch_model_path(checkpoint / "model.safetensors"))
         self.assertEqual(hf_model_dir(checkpoint / "model.safetensors").resolve(),
                          checkpoint.resolve())
+        ir_like = self.root / "ir_dir"
+        ir_like.mkdir()
+        (ir_like / "config.json").write_text(json.dumps({"image_size": 224}))
+        (ir_like / "model.bin").write_bytes(b"")
+        self.assertFalse(is_torch_model_path(ir_like))
+        self.assertIsNone(hf_model_dir(ir_like))
 
     def test_loads_torchscript_with_explicit_input_shape(self):
         model = load_torch_model(self._traced_file(), {"x": [1, 3, 8, 8]})
@@ -91,6 +121,64 @@ class TorchModelLoadingTests(unittest.TestCase):
         model = load_torch_model(path, {"x": [1, 3, 8, 8]})
         self.assertEqual(len(model.inputs), 1)
         self.assertEqual(len(model.outputs), 1)
+
+    def test_rejects_mismatched_single_input_name(self):
+        with self.assertRaises(Exception) as error:
+            load_torch_model(self._traced_file(), {"wrong_name": [1, 3, 8, 8]})
+        self.assertIn("mismatch", str(error.exception))
+
+    def test_rejects_missing_required_and_non_first_single_input(self):
+        if OptionalInputModule is None:
+            self.skipTest("PyTorch is not installed")
+        path = self.root / "optional_input.pt"
+        self.torch.save(OptionalInputModule().eval(), path)
+        with self.assertRaises(Exception) as error:
+            load_torch_model(path, {"mask": [2]})
+        self.assertIn("missing input", str(error.exception))
+        if OptionalInputsModule is None:
+            return
+        optional_path = self.root / "optional_inputs.pt"
+        self.torch.save(OptionalInputsModule().eval(), optional_path)
+        with self.assertRaises(Exception) as error:
+            load_torch_model(optional_path, {"mask": [2]})
+        self.assertIn("first forward parameter", str(error.exception))
+
+    def test_dynamic_shape_argument_skips_default_reshape(self):
+        model = load_torch_model(self._traced_file(), {"x": [1, 3, 8, 8]},
+                                 dynamic_shape=True)
+        self.assertTrue(model.input(0).get_partial_shape().compatible(
+            ov.PartialShape([1, 3, 8, 8])))
+
+    def test_infers_annotated_input_dtypes(self):
+        module = AnnotatedModule().eval()
+        self.assertEqual(torch_input_dtypes(module, self.torch), {
+            "x": "f32", "mask": "boolean", "idx": "i32", "scale": "f64"})
+
+    def test_native_torch_input_dtype_overrides(self):
+        if DTypeModule is None:
+            self.skipTest("PyTorch is not installed")
+        module = DTypeModule().eval()
+        example = (self.torch.zeros(1, 2),
+                   self.torch.zeros(1, 2, dtype=self.torch.bool),
+                   self.torch.zeros(1, 2, dtype=self.torch.int64))
+        traced = self.torch.jit.trace(module, example)
+        path = self.root / "dtype_model.pt"
+        self.torch.jit.save(traced, str(path))
+        output = self.root / "dtype_baseline"
+        result = self._run_cli(
+            "--model-file", str(path),
+            "--input-shape", "x=1,2", "--input-shape", "mask=1,2",
+            "--input-shape", "idx=1,2",
+            "--input-dtype", "mask=bool", "--input-dtype", "idx=int64",
+            "--runtime", "torch", "--mode", "performance",
+            "--iterations", "1", "--warmup", "0", "--threads", "2",
+            "--cpu-pinning", "NO", "--perf-count", "NO",
+            "--no-performance-output-files", "--output", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        report = json.loads((output / "results.json").read_text())
+        dtypes = {entry["names"][0]: entry["dtype"]
+                  for entry in report["input_analysis"]["inputs"]}
+        self.assertEqual(dtypes, {"x": "f32", "mask": "boolean", "idx": "i64"})
 
     def _run_cli(self, *extra):
         environment = os.environ.copy()

@@ -50,33 +50,22 @@ set_model_args() {
 	MODEL_CMD_ARGS=()
 	if [[ "$CURRENT_SUITE" == "generic" ]]; then
 		MODEL_CMD_ARGS=(--model-file "$model")
-		local shape
+		local shape dtype
 		for shape in "${GENERIC_INPUT_SHAPES[@]}"; do MODEL_CMD_ARGS+=(--input-shape "$shape"); done
+		for dtype in "${GENERIC_INPUT_DTYPES[@]}"; do MODEL_CMD_ARGS+=(--input-dtype "$dtype"); done
 	else
-		if [[ "$CURRENT_SUITE" == "pred" ]]; then
-			MODEL_CMD_ARGS=(--model "$model" --model-root "$MODEL_ROOT_PRED")
-		else
-			MODEL_CMD_ARGS=(--model "$model" --model-root "$MODEL_ROOT_IMAGES")
-		fi
+		MODEL_CMD_ARGS=(--model "$model" --model-root "$MODEL_ROOT_IMAGES")
 	fi
 }
 
 # Populate INPUT_CMD_ARGS with the per-suite input-source arguments. Generic models
 # always rely on the natively generated random tensors and therefore add nothing
-# here (no --images, no manifests, no --input-count).
+# here (no --images, no manifests).
 set_input_args() {
 	local suite="$1"
 	INPUT_CMD_ARGS=()
 	case "$suite" in
 		generic) : ;;
-		pred)
-			INPUT_CMD_ARGS=(--images "$IMAGES_DIR")
-			if [[ -n "$PRED_MANIFEST" ]]; then
-				INPUT_CMD_ARGS+=(--manifest "$PRED_MANIFEST" --prepared-inputs)
-			elif [[ -n "$INPUT_COUNT" ]]; then
-				INPUT_CMD_ARGS+=(--input-count "$INPUT_COUNT")
-			fi
-			;;
 		dinov3|yolo-world|unet)
 			INPUT_CMD_ARGS=(--images "$IMAGES_DIR")
 			if [[ ( "$suite" == "dinov3" || "$suite" == "yolo-world" ) && -n "$IMAGE_MANIFEST" ]]; then
@@ -93,7 +82,6 @@ suite_models() {
 	case "$suite" in
 		dinov3) printf '%s' "$DINO_MODELS" ;;
 		yolo-world) printf '%s' "$YOLO_MODELS" ;;
-		pred) printf '%s' "$PRED_MODELS" ;;
 		unet) printf '%s' "$UNET_MODELS" ;;
 		generic) printf '%s' "$MODEL_FILES_CSV" ;;
 	esac
@@ -104,7 +92,10 @@ model_dir_name() {
 	local model="$1" suite="${2:-}"
 	if [[ "$suite" == "generic" ]]; then
 		local base="${model##*/}"
-		printf '%s' "${base//[^A-Za-z0-9._-]/_}"
+			local digest
+			base="${base//[^A-Za-z0-9._-]/_}"
+			digest="$(printf '%s' "$model" | sha256sum | cut -c1-8)"
+			printf '%s_%s' "$base" "$digest"
 	else
 		printf '%s' "${model//:/_}"
 	fi
@@ -116,7 +107,7 @@ ovb_dry_run() {
 	echo "[DRY-RUN] BINARY=$BINARY"
 	echo "[DRY-RUN] RUNTIME=$RUNTIME DYNAMIC_SHAPE=$DYNAMIC_SHAPE"
 	echo "[DRY-RUN] MODEL_FILES=$MODEL_FILES_CSV"
-	echo "[DRY-RUN] SUITES=$SUITES DINO=$DINO_MODELS YOLO=$YOLO_MODELS PRED=$PRED_MODELS UNET=$UNET_MODELS"
+	echo "[DRY-RUN] SUITES=$SUITES DINO=$DINO_MODELS YOLO=$YOLO_MODELS UNET=$UNET_MODELS"
 	echo "[DRY-RUN] PRECISIONS=$PRECISIONS THREADS=$THREADS WARMUP=$WARMUP ITERATIONS=$ITERATIONS ROUNDS=$ROUNDS"
 	echo "[DRY-RUN] BATCH=$BATCH MODE=$MODE TASKSET_BIND=$TASKSET_BIND INSTANCES=$MULTI_INSTANCE_COUNTS CORE_SCALING=$CORE_SCALING_COUNTS"
 }
@@ -142,7 +133,7 @@ ovb_init() {
 		return 0
 	fi
 
-	if [[ "$RUNTIME" == "openvino" || -n "$BINARY" ]]; then
+	if [[ "$RUNTIME" == "openvino" ]]; then
 		[[ -x "$BINARY" ]] || { echo "ov_bench binary not executable: $BINARY" >&2; return 1; }
 	fi
 	mkdir -p "$RUN_DIR"

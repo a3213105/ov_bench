@@ -1,9 +1,9 @@
 #include "ov_bench/application.hpp"
 #include "ov_bench/core.hpp"
 
-#include <set>
 #include <algorithm>
 #include <cstdint>
+#include <set>
 #include <stdexcept>
 #include <openvino/core/type/bfloat16.hpp>
 #include <openvino/core/type/float16.hpp>
@@ -108,9 +108,6 @@ namespace ovbench
             {"v2:1280", "yolo-world", "yolo_world_v2_m_1280", 1280, 3, {}, {}},
             {"unet_carvana_scale0.5_epoch2", "unet", "unet_carvana_scale0.5_epoch2", 0, 1, {}, {}, "unet_carvana_scale0_5_epoch2", "unet_carvana_scale0.5_epoch2", 0.5},
             {"unet_carvana_scale1.0_epoch2", "unet", "unet_carvana_scale1.0_epoch2", 0, 1, {}, {}, "unet_carvana_scale1_0_epoch2", "unet_carvana_scale1.0_epoch2", 1.0},
-            {"26Q2_round13_run2_e40_no_map_attn", "prediction", "26Q2_round13_run2_e40_no_map_attn", 0, 11, {"agents_feature", "agents_mask", "map_objects_feature", "map_objects_mask", "route_feature", "route_mask", "lidar_patch_feature", "lidar_patch_mask", "patch_cuboid_feature", "patch_cuboid_mask", "lidar_context_feature", "lidar_context_mask"}, {"trajs", "traj_probs", "yield_prob", "covariance", "traj_box_headings", "traj_speeds", "traj_accels", "traj_steerings", "modals_index", "ignore_ego_intention_prob", "fallen_behavior_prob"}},
-            {"ped_26Q1_history_data_gen4_800v2_issue2_e23_refine", "prediction", "ped_26Q1_history_data_gen4_800v2_issue2_e23_refine", 0, 5, {"agents_feature", "agents_mask", "map_objects_feature", "map_objects_mask", "skeleton_feature", "skeleton_mask", "route_feature", "route_mask", "lidar_patch_feature", "lidar_patch_mask", "patch_cuboid_feature", "patch_cuboid_mask"}, {"trajs", "traj_probs", "yield_prob", "covariance", "ignore_ego_intention_prob"}},
-            {"vehicle_q2_release_v0_w_leading_25", "prediction", "vehicle_q2_release_v0_w_leading_25", 0, 15, {"agents_feature", "agents_mask", "map_objects_feature", "map_objects_mask", "lidar_patch_feature", "lidar_patch_mask", "patch_cuboid_feature", "patch_cuboid_mask"}, {"trajs", "traj_probs", "yield_prob", "covariance", "start_to_move_probs", "start_to_move_means", "start_to_move_ln_sd", "traj_box_headings", "modals_index", "traj_speeds", "traj_accels", "traj_steerings", "vae_scores", "anomaly_scores", "ignore_ego_intention_prob"}},
         };
         return specs;
     }
@@ -130,14 +127,14 @@ namespace ovbench
         const auto artifact_dir = spec.artifact_dir.empty() ? spec.artifact : spec.artifact_dir;
         const auto artifact_file = spec.artifact_file.empty() ? spec.artifact : spec.artifact_file;
         const auto filename = spec.family == "prediction" ? artifact_file + ".onnx" : artifact_file + ".xml";
-        if (spec.family == "prediction" && !std::filesystem::exists(root / artifact_dir / filename))
+        const auto primary = root / artifact_dir / filename;
+        if (spec.family == "prediction" && !std::filesystem::is_regular_file(primary))
         {
-            if (std::filesystem::exists(root / filename))
-                return root / filename;
-            if (std::filesystem::exists(root / "pred_model" / filename))
-                return root / "pred_model" / filename;
+            const auto candidate = root / filename;
+            if (std::filesystem::is_regular_file(candidate))
+                return candidate;
         }
-        return root / artifact_dir / filename;
+        return primary;
     }
 
     std::vector<std::pair<std::string, ov::Tensor>> random_inputs(

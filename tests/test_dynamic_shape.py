@@ -4,6 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import openvino as ov
@@ -12,8 +13,9 @@ from openvino import opset13 as ops
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "python"))
 
-from ov_bench.application import find_model, load_model  # noqa: E402
+from ov_bench.application import ModelSpec, find_model, load_model  # noqa: E402
 from ov_bench.engine import parse  # noqa: E402
+from ov_bench.torch_model import default_input_shapes  # noqa: E402
 from ov_bench.utils import OVBError  # noqa: E402
 
 MODEL = "dinov3-convnext-tiny-pretrain-lvd1689m"
@@ -56,6 +58,31 @@ class DynamicShapeTests(unittest.TestCase):
                          str(self.root), "--dynamic-shape"])
         self.assertIsNot(options, "help")
         self.assertTrue(options.dynamic_shape)
+
+    def test_generic_torch_load_forwards_dynamic_shape(self):
+        spec = ModelSpec("tiny.pt", "generic", str(self.root / "tiny.pt"), 0, 1)
+        x = ops.parameter([-1, 3, -1, -1], np.float32, name="x")
+        y = ops.relu(x)
+        converted = ov.Model([y], [x])
+        with mock.patch("ov_bench.application.is_torch_model_path", return_value=True), \
+                mock.patch("ov_bench.application.load_torch_model",
+                           return_value=converted) as loader:
+            model = load_model(spec, str(self.root), dynamic_shape=True)
+        loader.assert_called_once_with(str(self.root / "tiny.pt"), None,
+                                       dynamic_shape=True)
+        self.assertIsNotNone(model)
+
+    def test_hf_default_shapes_are_exposed_for_dynamic_generic_inputs(self):
+        checkpoint = self.root / "hf_checkpoint"
+        checkpoint.mkdir()
+        (checkpoint / "config.json").write_text(
+            __import__("json").dumps({"image_size": 224, "num_channels": 3}))
+        (checkpoint / "model.safetensors").write_bytes(b"")
+        self.assertEqual(default_input_shapes(checkpoint),
+                         {"pixel_values": [1, 3, 224, 224]})
+        self.assertEqual(default_input_shapes(checkpoint / "model.safetensors"),
+                         {"pixel_values": [1, 3, 224, 224]})
+        self.assertEqual(default_input_shapes(self.root / "model.pt"), {})
 
     def test_parse_rejects_static_batch_and_native_runtime(self):
         base = ["ov_bench", "--model-root", str(self.models), "--output",

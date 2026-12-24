@@ -13,7 +13,7 @@ run_multi_instance_model() {
 	local suite="$1" model="$2" instance_count="$3" precision="$4" case_root="$5"
 	local wave_dir="$case_root" ready_count start_time index cpu_list numa_node
 	local -a pids=() worker_dirs=()
-	local worker_dir worker_log output_dir pid rc failed input_count
+	local worker_dir worker_log output_dir pid rc failed
 	# A comma-separated --batch list runs one independent wave per batch value
 	# under every synchronization mode (sync-start 0, 1, and 2 via the outer
 	# MODE dispatch), each writing to its own batch_<N|dynamic> subtree. Every
@@ -38,10 +38,6 @@ run_multi_instance_model() {
 	fi
 	CURRENT_SUITE="$suite"
 	set_model_args "$model"; set_input_args "$suite"
-	input_count=N/A
-	if [[ "$suite" == "pred" ]]; then
-		if [[ -n "$PRED_MANIFEST" ]]; then input_count=manifest; else input_count="${INPUT_COUNT:-10}"; fi
-	fi
 	local -a cmd=()
 	local -a runner_cmd=("$BINARY")
 	if [[ "$RUNTIME" != "openvino" ]]; then
@@ -69,7 +65,7 @@ run_multi_instance_model() {
 		if [[ "$RUNTIME" != "openvino" ]]; then cmd+=(--runtime "$RUNTIME"); fi
 		if (( TASKSET_BIND == 0 )); then cmd+=(--hyper-threading "$WAVE_HYPER_THREADING"); fi
 		if (( SYNC_START == 1 )); then cmd+=(--start-signal "$wave_dir/start.signal"); fi
-		log "MULTI START suite=$suite model=$model precision=$precision runtime=$RUNTIME batch=$BATCH input_count=$input_count instances=$instance_count threads_per_instance=$WAVE_THREADS base_threads=$INSTANCE_THREADS hyper_threading=$WAVE_HYPER_THREADING worker=$((index + 1)) taskset_bind=$TASKSET_BIND sync_start=$SYNC_START numa=${numa_node:-<none>} cpus=${cpu_list:-<unbound>}"
+                log "MULTI START suite=$suite model=$model precision=$precision runtime=$RUNTIME batch=$BATCH instances=$instance_count threads_per_instance=$WAVE_THREADS base_threads=$INSTANCE_THREADS hyper_threading=$WAVE_HYPER_THREADING worker=$((index + 1)) taskset_bind=$TASKSET_BIND sync_start=$SYNC_START numa=${numa_node:-<none>} cpus=${cpu_list:-<unbound>}"
 		if (( TASKSET_BIND == 1 )); then
 			taskset --cpu-list "$cpu_list" "${cmd[@]}" >"$worker_log" 2>&1 &
 		else
@@ -136,7 +132,7 @@ run_multi_instance_matrix() {
 	if (( requested_binding != 0 )); then TASKSET_BIND=1; fi
 	prepare_worker_cpu_assignments
 	if [[ ! -f "$MULTI_SUMMARY" ]]; then
-		printf 'suite\tmodel\tprecision\tbatch\tinstances\tthreads_per_instance\twarmup\titerations\tinstances_completed\ttotal_throughput_fps\tthroughput_per_instance_fps\tmax_instance_p99_ms\tstatus\ttaskset_bind\thyper_threading\tbase_threads_per_instance\tduration_seconds\ttotal_timed_inferences\tsync_start\tmean_ms\tmax_instance_elapsed_seconds\tinput_samples_per_instance\tresult_dir\n' > "$MULTI_SUMMARY"
+		printf 'suite\tmodel\tprecision\truntime\tbatch\tinstances\tthreads_per_instance\twarmup\titerations\tinstances_completed\ttotal_throughput_fps\tthroughput_per_instance_fps\tmax_instance_p99_ms\tstatus\ttaskset_bind\thyper_threading\tbase_threads_per_instance\tduration_seconds\ttotal_timed_inferences\tsync_start\tmean_ms\tmax_instance_elapsed_seconds\tinput_samples_per_instance\tresult_dir\n' > "$MULTI_SUMMARY"
 	fi
 	local count precision
 	for suite in "${suite_list[@]}"; do
@@ -144,7 +140,6 @@ run_multi_instance_matrix() {
 		modelsCsv="$(trim_csv "$(suite_models "$suite")")"
 		case "$suite" in
 			dinov3|yolo-world|unet) : ;;
-			pred) : ;;
 			generic) : ;;
 			*) continue ;;
 		esac

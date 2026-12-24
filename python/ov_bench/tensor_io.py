@@ -1,15 +1,15 @@
 """Tensor I/O and numerical comparison, ported from ``src/core.cpp``.
 
-Dtype handling follows the OpenVINO *Python* conventions of the installed SDK:
-real values are transported through their numpy views (f32 -> float32,
-f64 -> float64, f16 *and* bf16 -> the float16 value view the SDK exposes),
-integers through their native numpy integers, booleans through bool. Real math
-runs in float64 exactly like the C++ engine, and integer equality/metrics use
-exact (Python ``int``) arithmetic so values above 2**53 compare correctly.
+Dtype handling follows the OpenVINO element types numerically: f32 -> float32,
+f64 -> float64, f16 -> float16, bf16 -> decoded float32 (encoded back with
+round-to-nearest-even), integers through their native numpy integers, booleans
+through bool. Real math runs in float64 exactly like the C++ engine, and integer
+equality/metrics use exact (Python ``int``) arithmetic so values above 2**53
+compare correctly.
 
-All md5 / byte provenance is computed on these deterministic numpy views, so
-results are reproducible *within* the Python backend for a fixed seed. Binary
-``.bin`` datasets are plain native-endian value payloads for the dtypes above.
+MD5 and raw-byte provenance use the original storage bytes (for bf16 the raw
+16-bit BF16 bit patterns), matching the native raw-byte handling. Binary ``.bin``
+datasets are plain native-endian payloads for these storage dtypes.
 """
 
 import hashlib
@@ -21,11 +21,11 @@ import openvino as ov
 
 from .utils import OVRuntimeError, checked_tensor_bytes, fail, finite_or_fail
 
-# element type -> numpy value dtype used for reads / writes / provenance.
+# element type -> numpy numeric value dtype used for math/comparisons.
 VALUE_DTYPES = {
     "boolean": np.dtype(bool),
     "f16": np.dtype(np.float16),
-    "bf16": np.dtype(np.float16),  # SDK exposes bf16 through a float16 view
+    "bf16": np.dtype(np.float32),  # decoded numeric values
     "f32": np.dtype(np.float32),
     "f64": np.dtype(np.float64),
     "i8": np.dtype(np.int8),
@@ -38,21 +38,103 @@ VALUE_DTYPES = {
     "u64": np.dtype(np.uint64),
 }
 
+# element type -> on-disk/in-memory storage dtype (bf16 is 16-bit raw bits).
+STORAGE_DTYPES = dict(VALUE_DTYPES)
+STORAGE_DTYPES["bf16"] = np.dtype(np.uint16)
+
 REAL_DTYPES = {"f16", "bf16", "f32", "f64"}
 INTEGER_DTYPES = set(VALUE_DTYPES) - REAL_DTYPES - {"boolean"}
 
 _PRECISION_ELEMENT = {"FP32": "f32", "BF16": "bf16", "FP16": "f16"}
+
+_DTYPE_ALIASES = {
+    "bool": "boolean",
+    "float16": "f16",
+    "half": "f16",
+    "bfloat16": "bf16",
+    "float32": "f32",
+    "float": "f32",
+    "float64": "f64",
+    "double": "f64",
+    "int8": "i8",
+    "int16": "i16",
+    "int32": "i32",
+    "int64": "i64",
+    "uint8": "u8",
+    "uint16": "u16",
+    "uint32": "u32",
+    "uint64": "u64",
+}
+
+
+def normalize_dtype_name(value):
+    """Map a user dtype token (f32/int64/bool/torch.float32...) to OV name."""
+    text = str(value).strip().lower()
+    if text.startswith("torch."):
+        text = text[len("torch."):]
+    if text in VALUE_DTYPES:
+        return text
+    return _DTYPE_ALIASES.get(text)
 
 
 def element_type_of(tensor):
     return tensor.element_type.get_type_name()
 
 
+def _bf16_to_float32(raw):
+    """Decode raw BF16 bit patterns (uint16) into numeric float32 values."""
+    bits = np.asarray(raw, dtype=np.uint16).astype(np.uint32) << np.uint32(16)
+    return bits.view(np.float32).copy()
+
+
+def _float32_to_bf16(array):
+    """Encode numeric values as BF16 bit patterns (round-to-nearest-even)."""
+    values = np.asarray(array, dtype=np.float32)
+    bits = values.view(np.uint32)
+    lsb = (bits >> np.uint32(16)) & np.uint32(1)
+    with np.errstate(over="ignore"):
+        rounded = bits + np.uint32(0x7FFF) + lsb
+    result = (rounded >> np.uint32(16)).astype(np.uint16)
+    is_nan = np.isnan(values)
+    if np.any(is_nan):
+        quiet = (bits >> np.uint32(16)).astype(np.uint16) | np.uint16(0x0040)
+        result = np.where(is_nan, quiet, result)
+    return result
+
+
+def _raw_storage(tensor, name):
+    """Copy a tensor's raw storage representation (BF16 as uint16 bits)."""
+    shape = [int(d) for d in tensor.shape]
+    data = np.asarray(tensor.data)
+    if name == "bf16":
+        raw = np.ascontiguousarray(data).view(np.uint16)
+        return raw.reshape(shape).copy()
+    array = data.reshape(shape)
+    if array.dtype != STORAGE_DTYPES[name]:
+        array = array.astype(STORAGE_DTYPES[name])
+    return array.copy()
+
+
+def _tensor_from_storage(raw, element_type, shape):
+    ov_type = getattr(ov.Type, element_type)
+    tensor = ov.Tensor(ov_type, list(shape))
+    data = np.asarray(tensor.data)
+    if element_type == "bf16":
+        view = data.reshape(-1).view(np.uint16)
+        view[:] = raw.reshape(-1)
+    else:
+        view = data.reshape(-1)
+        view[:] = raw.reshape(-1).astype(view.dtype, copy=False)
+    return tensor
+
+
 def to_numpy(tensor):
-    """Copy an ov::Tensor to a numpy value array (C++ ``ovbench::owned``)."""
+    """Copy an ov::Tensor to a numpy numeric array (C++ ``ovbench::owned``)."""
     name = element_type_of(tensor)
     if name not in VALUE_DTYPES:
         fail("Unsupported tensor dtype: " + name)
+    if name == "bf16":
+        return _bf16_to_float32(_raw_storage(tensor, name))
     shape = [int(d) for d in tensor.shape]
     array = np.asarray(tensor.data).reshape(shape)
     if array.dtype != VALUE_DTYPES[name]:
@@ -71,6 +153,8 @@ def from_numpy(array, element_type="f32", shape=None):
         shape = list(arr.shape)
     if not shape:
         shape = [1]
+    if element_type == "bf16":
+        return _tensor_from_storage(_float32_to_bf16(arr), "bf16", shape)
     tensor = ov.Tensor(ov_type, list(shape))
     view = np.asarray(tensor.data).reshape(-1)
     view[:] = arr.reshape(-1).astype(view.dtype, copy=False)
@@ -112,14 +196,14 @@ def tensor_info(tensor):
     if name not in VALUE_DTYPES:
         fail("Unsupported tensor dtype: " + name)
     shape = [int(d) for d in tensor.shape]
-    array = to_numpy(tensor)
-    raw = array.tobytes()
+    raw = _raw_storage(tensor, name)
+    numeric = _bf16_to_float32(raw) if name == "bf16" else raw
     return {
         "dtype": name,
         "shape": shape,
-        "bytes": checked_tensor_bytes(array.itemsize, shape),
-        "md5": hashlib.md5(raw).hexdigest(),
-        "finite": finite_array(array, name),
+        "bytes": checked_tensor_bytes(STORAGE_DTYPES[name].itemsize, shape),
+        "md5": hashlib.md5(raw.tobytes()).hexdigest(),
+        "finite": finite_array(numeric, name),
     }
 
 
@@ -137,11 +221,11 @@ def md5_buffer_of_file(path):
 def save_tensor(tensor, path):
     """Exclusive create + MD5 readback verification, like the C++ version."""
     info = tensor_info(tensor)
-    array = to_numpy(tensor)
+    raw = _raw_storage(tensor, element_type_of(tensor))
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     with open(path, "xb") as handle:
-        handle.write(array.tobytes())
+        handle.write(raw.tobytes())
     size = os.path.getsize(path)
     readback = md5_buffer_of_file(path)
     if size != info["bytes"] or readback != info["md5"]:
@@ -162,8 +246,8 @@ def load_tensor(descriptor, base):
     shape = [int(d) for d in shape]
     if any(d <= 0 for d in shape):
         fail("Tensor dimension out of range")
-    itemsize = VALUE_DTYPES[dtype_name].itemsize
-    byte_count = checked_tensor_bytes(itemsize, shape)
+    storage_dtype = STORAGE_DTYPES[dtype_name]
+    byte_count = checked_tensor_bytes(storage_dtype.itemsize, shape)
     if "bytes" in descriptor and int(descriptor["bytes"]) != byte_count:
         fail("Descriptor byte size mismatch")
     filename = descriptor.get("file")
@@ -174,8 +258,8 @@ def load_tensor(descriptor, base):
         raise OVRuntimeError("Cannot open tensor file: %s" % path)
     if os.path.getsize(path) != byte_count:
         raise OVRuntimeError("Tensor file byte size mismatch: %s" % path)
-    array = np.fromfile(path, dtype=VALUE_DTYPES[dtype_name]).reshape(shape)
-    data_md5 = hashlib.md5(array.tobytes()).hexdigest()
+    raw = np.fromfile(path, dtype=storage_dtype).reshape(shape)
+    data_md5 = hashlib.md5(raw.tobytes()).hexdigest()
     if "md5" in descriptor:
         checksum = str(descriptor["md5"]).lower()
         if len(checksum) != 32:
@@ -188,10 +272,11 @@ def load_tensor(descriptor, base):
             raise OVRuntimeError("Tensor MD5 mismatch: %s" % path)
     if "finite" in descriptor:
         expected = bool(descriptor["finite"])
-        actual = finite_array(array, dtype_name)
+        numeric = _bf16_to_float32(raw) if dtype_name == "bf16" else raw
+        actual = finite_array(numeric, dtype_name)
         if expected != actual:
             raise OVRuntimeError("Tensor finite metadata mismatch")
-    return from_numpy(array, dtype_name, shape=shape)
+    return _tensor_from_storage(raw, dtype_name, shape)
 
 
 def is_real_dtype(name):

@@ -91,35 +91,6 @@ def _specs():
         ModelSpec("unet_carvana_scale1.0_epoch2", "unet", "unet_carvana_scale1.0_epoch2",
                   0, 1, [], [], "unet_carvana_scale1_0_epoch2",
                   "unet_carvana_scale1.0_epoch2", 1.0),
-        ModelSpec("26Q2_round13_run2_e40_no_map_attn", "prediction",
-                  "26Q2_round13_run2_e40_no_map_attn", 0, 11,
-                  ["agents_feature", "agents_mask", "map_objects_feature",
-                   "map_objects_mask", "route_feature", "route_mask",
-                   "lidar_patch_feature", "lidar_patch_mask",
-                   "patch_cuboid_feature", "patch_cuboid_mask",
-                   "lidar_context_feature", "lidar_context_mask"],
-                  ["trajs", "traj_probs", "yield_prob", "covariance",
-                   "traj_box_headings", "traj_speeds", "traj_accels",
-                   "traj_steerings", "modals_index", "ignore_ego_intention_prob",
-                   "fallen_behavior_prob"]),
-        ModelSpec("ped_26Q1_history_data_gen4_800v2_issue2_e23_refine", "prediction",
-                  "ped_26Q1_history_data_gen4_800v2_issue2_e23_refine", 0, 5,
-                  ["agents_feature", "agents_mask", "map_objects_feature",
-                   "map_objects_mask", "skeleton_feature", "skeleton_mask",
-                   "route_feature", "route_mask", "lidar_patch_feature",
-                   "lidar_patch_mask", "patch_cuboid_feature", "patch_cuboid_mask"],
-                  ["trajs", "traj_probs", "yield_prob", "covariance",
-                   "ignore_ego_intention_prob"]),
-        ModelSpec("vehicle_q2_release_v0_w_leading_25", "prediction",
-                  "vehicle_q2_release_v0_w_leading_25", 0, 15,
-                  ["agents_feature", "agents_mask", "map_objects_feature",
-                   "map_objects_mask", "lidar_patch_feature", "lidar_patch_mask",
-                   "patch_cuboid_feature", "patch_cuboid_mask"],
-                  ["trajs", "traj_probs", "yield_prob", "covariance",
-                   "start_to_move_probs", "start_to_move_means",
-                   "start_to_move_ln_sd", "traj_box_headings", "modals_index",
-                   "traj_speeds", "traj_accels", "traj_steerings", "vae_scores",
-                   "anomaly_scores", "ignore_ego_intention_prob"]),
     ]
 
 
@@ -149,11 +120,10 @@ def model_path(spec, root):
     if spec.family == "prediction":
         filename = artifact_file + ".onnx"
         primary = root / artifact_dir / filename
-        if not primary.exists():
-            if (root / filename).exists():
-                return root / filename
-            if (root / "pred_model" / filename).exists():
-                return root / "pred_model" / filename
+        if not primary.is_file():
+            candidate = root / filename
+            if candidate.is_file():
+                return candidate
         return primary
     return root / artifact_dir / (artifact_file + ".xml")
 
@@ -204,7 +174,7 @@ def _fill_generic(name, generator, size):
         raw = generator.normal(0.0, 0.1, size)
         if name == "f64":
             return raw.astype(np.float64)
-        if name in ("f16", "bf16"):
+        if name == "f16":
             return raw.astype(np.float64).astype(np.float16)
         return raw.astype(np.float32)
     if name in _INT_GENERIC:
@@ -278,7 +248,7 @@ def random_inputs(spec, model, generator, shapes=None):
 def load_model(spec, root, input_shapes=None, dynamic_shape=False):
     path = model_path(spec, root)
     if spec.family == "generic" and is_torch_model_path(path):
-        model = load_torch_model(path, input_shapes)
+        model = load_torch_model(path, input_shapes, dynamic_shape=dynamic_shape)
     else:
         model = read_model(path)
     if spec.family == "generic":

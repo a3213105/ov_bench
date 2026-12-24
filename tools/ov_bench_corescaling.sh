@@ -35,7 +35,6 @@ run_core_scaling_tests() {
 			modelsCsv="$(trim_csv "$(suite_models "$suite")")"
 			case "$suite" in
 				dinov3|yolo-world|unet) model_root="$MODEL_ROOT_IMAGES" ;;
-				pred) model_root="$MODEL_ROOT_PRED" ;;
 				generic) model_root="" ;;
 				*) continue ;;
 			esac

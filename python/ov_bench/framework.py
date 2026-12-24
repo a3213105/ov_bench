@@ -28,7 +28,9 @@ from pathlib import Path
 import numpy as np
 
 from . import tensor_io
-from .torch_model import load_native_torch, torch_forward_params, unwrap_torch_output
+from .torch_model import (load_native_torch, torch_forward_params,
+                          torch_input_dtypes, unwrap_torch_output,
+                          validate_torch_input_names)
 from .utils import OVRuntimeError, fail
 
 
@@ -106,7 +108,7 @@ def _random_array(dtype, generator, size):
         raw = generator.normal(0.0, 0.1, size)
         if dtype == "f64":
             return raw.astype(np.float64)
-        if dtype in ("f16", "bf16"):
+        if dtype == "f16":
             return raw.astype(np.float64).astype(np.float16)
         return raw.astype(np.float32)
     if dtype in _INT_GENERIC:
@@ -117,6 +119,9 @@ def _random_array(dtype, generator, size):
 
 
 def _numpy_to_ov_dtype(dtype):
+    name = getattr(dtype, "name", str(dtype))
+    if "bfloat16" in name:
+        return "bf16"
     key = np.dtype(dtype)
     if key not in _NUMPY_TO_OV:
         fail("Unsupported native framework output dtype: " + str(key))
@@ -324,7 +329,10 @@ class OnnxRunner:
     def copy_outputs(self):
         outputs = []
         for array in self._last:
+            array = np.asarray(array)
             dtype = _numpy_to_ov_dtype(array.dtype)
+            if dtype == "bf16":
+                array = array.astype(np.float32)
             outputs.append(tensor_io.from_numpy(
                 np.ascontiguousarray(array), dtype, shape=list(array.shape)))
         return outputs
@@ -351,6 +359,7 @@ class TorchRunner:
             torch.uint8: "u8",
             torch.bool: "boolean",
         }
+        self._ov_to_torch = {name: dtype for dtype, name in self._torch_dtype_to_ov.items()}
         try:
             torch.set_num_threads(int(o.threads))
         except Exception as error:
@@ -361,6 +370,7 @@ class TorchRunner:
             except RuntimeError:
                 pass
         forward_params = torch_forward_params(self.model)
+        input_dtypes = torch_input_dtypes(self.model, torch)
         explicit = bool(o.input_shapes)
         shapes = ({str(name): [int(dim) for dim in dims]
                    for name, dims in o.input_shapes.items()}
@@ -370,12 +380,12 @@ class TorchRunner:
         if not shapes:
             fail("PyTorch baseline requires --input-shape NAME=DIM[,DIM...] "
                  "unless the model has HuggingFace default shapes")
-        if explicit and len(shapes) > 1 and forward_params:
-            unresolved = [key for key in shapes if key not in forward_params]
-            if unresolved:
-                fail("PyTorch model input name/shape mismatch: --input-shape "
-                     "names %s do not match forward parameters %s" % (
-                         unresolved, forward_params))
+        validate_torch_input_names(self.model, shapes)
+        dtype_overrides = {str(name): dtype for name, dtype in o.input_dtypes.items()}
+        unresolved_dtypes = [name for name in dtype_overrides if name not in shapes]
+        if unresolved_dtypes:
+            fail("PyTorch model input name/dtype mismatch: --input-dtype names %s "
+                 "are not in the model inputs %s" % (unresolved_dtypes, list(shapes)))
         ordered = []
         remaining = dict(shapes)
         for name in forward_params:
@@ -389,12 +399,16 @@ class TorchRunner:
             shape = list(dims)
             if o.batch > 0:
                 shape[0] = o.batch
+            dtype = dtype_overrides.get(name, input_dtypes.get(name, "f32"))
             self._descriptors.append(InputDescriptor(
-                name=name, names=[name], dtype="f32",
+                name=name, names=[name], dtype=dtype,
                 dims=list(shape), shape=list(shape),
                 partial_shape=_shape_text(shape)))
         self._last = None
         self._positional = None
+        self._bound = None
+        self._use_keyword = bool(forward_params) and all(
+            desc.name in forward_params for desc in self._descriptors)
         self.setup_seconds = time.monotonic() - started
         self._effective_config = _base_effective_config(o, "torch")
         self._effective_config.update({
@@ -458,14 +472,27 @@ class TorchRunner:
         for desc in self._descriptors:
             if desc.name not in by_name:
                 fail("Missing input tensor: " + desc.name)
+            target_dtype = self._ov_to_torch.get(desc.dtype)
+            if target_dtype is None:
+                fail("Unsupported PyTorch input dtype: " + str(desc.dtype))
             array = tensor_io.to_numpy(by_name[desc.name])
-            if array.dtype != np.float32:
-                array = array.astype(np.float32)
-            tensors.append(torch.from_numpy(np.ascontiguousarray(array)))
-        self._positional = tuple(tensors)
+            tensor = torch.from_numpy(np.ascontiguousarray(array))
+            if tensor.dtype != target_dtype:
+                tensor = tensor.to(target_dtype)
+            tensors.append(tensor)
+        if self._use_keyword:
+            self._bound = {desc.name: tensor
+                           for desc, tensor in zip(self._descriptors, tensors)}
+            self._positional = None
+        else:
+            self._bound = None
+            self._positional = tuple(tensors)
 
     def infer(self):
-        output = self.model(*self._positional)
+        if self._use_keyword:
+            output = self.model(**self._bound)
+        else:
+            output = self.model(*self._positional)
         unwrapped = unwrap_torch_output(output, self.torch)
         if isinstance(unwrapped, self.torch.Tensor):
             self._last = [unwrapped]
@@ -479,10 +506,14 @@ class TorchRunner:
     def copy_outputs(self):
         outputs = []
         for tensor in self._last:
-            if tensor.dtype == self.torch.bfloat16:
-                tensor = tensor.float()
-            array = tensor.detach().to("cpu").contiguous().numpy()
-            dtype = _numpy_to_ov_dtype(array.dtype)
+            dtype = self._torch_dtype_to_ov.get(tensor.dtype)
+            if dtype is None:
+                fail("Unsupported PyTorch output dtype: " + str(tensor.dtype))
+            cpu_tensor = tensor.detach().to("cpu").contiguous()
+            if dtype == "bf16":
+                array = cpu_tensor.float().numpy()
+            else:
+                array = cpu_tensor.numpy()
             outputs.append(tensor_io.from_numpy(
                 array, dtype, shape=list(array.shape)))
         return outputs

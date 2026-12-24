@@ -216,14 +216,18 @@ def _precision_metrics(path, cases):
     header = ["model", "precision", "iteration", "output", "cosine", "max_abs",
               "normalized_rmse", "mismatched_elements", "status"]
     lines = [tsv_row(header)]
+
+    def metric(value):
+        return "null" if value is None else tsv_json_value(value)
+
     for case in cases:
         for iteration in case["accuracy"]["records"]:
             for output in iteration["outputs"]:
                 lines.append(tsv_row([case["model"], case["precision"],
                                       tsv_json_value(iteration["iteration"]), output["name"],
-                                      tsv_json_value(output["cosine_similarity"]),
-                                      tsv_json_value(output["max_abs"]),
-                                      tsv_json_value(output["normalized_rmse"]),
+                                      metric(output["cosine_similarity"]),
+                                      metric(output["max_abs"]),
+                                      metric(output["normalized_rmse"]),
                                       tsv_json_value(output["mismatched_elements"]),
                                       output["status"]]))
     with open(path, "w") as handle:

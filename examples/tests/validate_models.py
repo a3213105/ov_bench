@@ -13,8 +13,8 @@ from types import SimpleNamespace
 import numpy as np
 
 
-# examples/tests/ -> project root is parents[1]; external model scripts are two
-# more levels up under /home/sgui/2026, as before the move.
+# examples/tests/ -> project root is parents[1]; external model assets are two
+# more levels up.
 ROOT = Path(__file__).resolve().parents[3]
 MODELS = [
     ("dinov3-convnext-tiny-pretrain-lvd1689m", 224),

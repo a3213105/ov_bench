@@ -57,6 +57,11 @@ std::string tsv_json_value(const json& value) {
     return value.is_string() ? value.get<std::string>() : value.dump();
 }
 
+std::string tsv_precision_metric_value(const json& value) {
+    if (value.is_null()) return "null";
+    return tsv_json_value(value);
+}
+
 void write_json(const fs::path& path, const json& value) {
     std::ofstream stream(path);
     stream.exceptions(std::ios::failbit | std::ios::badbit);
@@ -302,9 +307,9 @@ void precision_metrics(const fs::path& path, const json& cases) {
                 write_tsv_row(stream, {c.at("model").get<std::string>(), c.at("precision").get<std::string>(),
                                        tsv_json_value(iteration.at("iteration")),
                                 output.at("name").get<std::string>(),
-                                       tsv_json_value(output.at("cosine_similarity")),
-                                       tsv_json_value(output.at("max_abs")),
-                                       tsv_json_value(output.at("normalized_rmse")),
+                                       tsv_precision_metric_value(output.at("cosine_similarity")),
+                                       tsv_precision_metric_value(output.at("max_abs")),
+                                       tsv_precision_metric_value(output.at("normalized_rmse")),
                                        tsv_json_value(output.at("mismatched_elements")),
                                 output.at("status").get<std::string>()});
             }
